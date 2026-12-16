@@ -133,6 +133,9 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
         "duplication comparison length must be in 1..={}",
         crate::core::metrics::duplication::MAX_DUP_LENGTH,
     );
+    if let PhredOffsetConfig::Fixed(offset) = cfg.phred_offset {
+        anyhow::ensure!(matches!(offset, 33 | 64), "Phred offset must be 33 or 64");
+    }
     let log = StatsLog::from_env();
     let t_total = Instant::now();
 
@@ -255,6 +258,12 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
 
     let ctx = FinalizeContext {
         encoding,
+        encoding_ambiguous: meta.encoding_ambiguous,
+        encoding_source: match cfg.phred_offset {
+            PhredOffsetConfig::Fixed(_) => "explicit",
+            PhredOffsetConfig::Auto if mode == Mode::Long => "long-read default",
+            _ => "automatic",
+        },
         file_name,
         sample_name: cfg.sample_name.clone(),
         mode: cfg.mode,
@@ -275,6 +284,7 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
 struct ProducerMeta {
     producer: ProducerStats,
     phred_offset: u8,
+    encoding_ambiguous: bool,
 }
 
 fn open_reader(input: &Input) -> Result<FastqReader> {
@@ -339,9 +349,20 @@ fn run_producer(
             );
         }
 
-        if !offset_decided {
-            detect.observe(qual);
+        // The initial prefix chooses a decoder. Later bytes can still disprove it.
+        let minimum = if offset_decided { phred_offset } else { 33 };
+        let (mut low, mut high) = (u8::MAX, 0u8);
+        for &byte in qual {
+            low = low.min(byte);
+            high = high.max(byte);
         }
+        if low < minimum || high > 126 {
+            bail!(
+                "invalid quality for Phred+{minimum} at read {}: ASCII range {low}..{high}. Check the producer encoding and rerun with --phred-offset 33 or 64",
+                read_index + 1
+            );
+        }
+        detect.observe_range(low, high);
 
         let tile = if per_tile_enabled {
             parse_tile(rec.header()).unwrap_or(NO_TILE)
@@ -412,6 +433,7 @@ fn run_producer(
     Ok(ProducerMeta {
         producer: stats,
         phred_offset,
+        encoding_ambiguous: fixed_offset.is_none() && detect.min_q >= 64,
     })
 }
 
@@ -452,21 +474,15 @@ impl PhredDetector {
         }
     }
 
-    fn observe(&mut self, qual: &[u8]) {
-        for &b in qual {
-            if b < self.min_q {
-                self.min_q = b;
-            }
-            if b > self.max_q {
-                self.max_q = b;
-            }
-        }
+    fn observe_range(&mut self, low: u8, high: u8) {
+        self.min_q = self.min_q.min(low);
+        self.max_q = self.max_q.max(high);
         self.reads += 1;
     }
 
     fn is_confident(&self) -> bool {
         // A single byte below the Phred+64 range settles the question.
-        self.min_q < 59 || self.reads >= AUTO_DETECT_READS
+        self.min_q < 64 || self.reads >= AUTO_DETECT_READS
     }
 
     fn decide(&self) -> u8 {
@@ -478,22 +494,9 @@ pub fn decide_phred_offset(min_q: u8, max_q: u8, reads: usize, mode: Mode) -> u8
     if reads == 0 {
         return 33;
     }
-    // Anything below '(' cannot be Phred+64.
-    if min_q < 59 {
-        return 33;
-    }
-    // Phred+64 tops out at 'h' (104). Higher bytes mean Phred+33 with a high
-    // score, which is normal for PacBio HiFi and for Q40+ Illumina data.
-    if max_q > 104 {
-        return 33;
-    }
-    // Long-read platforms never used Phred+64.
-    if mode == Mode::Long {
-        return 33;
-    }
-    // Require a score above 'J' (74): under Phred+33 that would be Q42+, which
-    // no Illumina 1.8+ pipeline emits, so Phred+64 is the better reading.
-    if min_q >= 64 && max_q > 74 {
+    // The overlapping ASCII range cannot prove an offset. Use a legacy
+    // Illumina heuristic only for short reads and surface ambiguity in reports.
+    if mode == Mode::Short && min_q >= 64 && (75..=104).contains(&max_q) {
         return 64;
     }
     33
@@ -696,7 +699,7 @@ mod tests {
     #[test]
     fn detector_short_circuits_on_low_quality() {
         let mut d = PhredDetector::new(Mode::Short);
-        d.observe(b"!!!!");
+        d.observe_range(33, 33);
         assert!(d.is_confident());
         assert_eq!(d.decide(), 33);
     }

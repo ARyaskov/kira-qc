@@ -67,6 +67,8 @@ impl Encoding {
 
 pub struct FinalizeContext {
     pub encoding: Encoding,
+    pub encoding_source: &'static str,
+    pub encoding_ambiguous: bool,
     pub file_name: String,
     pub sample_name: String,
     pub mode: Mode,

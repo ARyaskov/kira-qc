@@ -47,6 +47,21 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
         true,
     );
 
+    kv_str(&mut o, 1, "encoding_source", ctx.encoding_source, true);
+    kv_num(
+        &mut o,
+        1,
+        "phred_offset",
+        ctx.encoding.offset() as f64,
+        true,
+    );
+    kv_bool(
+        &mut o,
+        1,
+        "encoding_ambiguous",
+        ctx.encoding_ambiguous,
+        true,
+    );
     // Statuses, keyed by module anchor so they are stable identifiers.
     let modules = active_modules(metrics, ctx);
     indent(&mut o, 1);

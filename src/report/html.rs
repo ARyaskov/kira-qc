@@ -93,6 +93,18 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> Result<String> {
         esc(&format_timestamp(ts))
     )?;
 
+    writeln!(
+        html,
+        "<p>Phred+{} ({})</p>",
+        ctx.encoding.offset(),
+        esc(ctx.encoding_source)
+    )?;
+    if ctx.encoding_ambiguous {
+        note(
+            &mut html,
+            "Ambiguous quality encoding. Verify the offset against run metadata and use --phred-offset to override it.",
+        )?;
+    }
     for m in &modules {
         section_header(&mut html, m.status(metrics), m.title(), m.anchor())?;
         section_body(&mut html, *m, metrics, ctx)?;

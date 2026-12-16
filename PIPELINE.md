@@ -40,10 +40,10 @@ Short-read auto detection samples the input up to a chunk boundary, with limits
 of 100,000 reads or about 16 MiB of packed reads. Long-read auto mode uses
 Phred+33 immediately. The selected offset travels with every chunk, so the
 input is read once and workers need no synchronisation. Short-read detection
-defaults to Phred+33 and requires positive evidence
-before selecting Phred+64: any byte below `;` rules out Phred+64, and any byte
-above the Phred+64 ceiling rules it out as well, which keeps high-quality
-NovaSeq and PacBio HiFi data from being shifted by 31.
+uses a legacy heuristic for overlapping score ranges. Automatic decisions
+with ambiguous encodings are marked in HTML and JSON. Every subsequent byte
+must remain compatible with the selected offset or the analysis fails.
+Prefer an explicit offset from run metadata.
 
 ### 3) Parallel aggregation
 **Input:** record chunks

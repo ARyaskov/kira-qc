@@ -1099,6 +1099,8 @@ mod tests {
     fn ctx(mode: Mode) -> FinalizeContext {
         FinalizeContext {
             encoding: Encoding::Sanger,
+            encoding_source: "explicit",
+            encoding_ambiguous: false,
             file_name: "test.fastq".into(),
             sample_name: "test".into(),
             mode,
