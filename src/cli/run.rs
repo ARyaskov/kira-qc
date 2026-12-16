@@ -20,7 +20,13 @@ pub fn entry() -> Result<()> {
 }
 
 fn run(args: RunArgs) -> Result<()> {
-    let destinations = preflight(&args)?;
+    validate_options(&args)?;
+    let paired = args.paired || args.interleaved;
+    let destinations = if paired {
+        Vec::new()
+    } else {
+        preflight(&args)?
+    };
 
     let adapter_mode = match args.mode {
         ModeArg::Short => Mode::Short,
@@ -39,6 +45,15 @@ fn run(args: RunArgs) -> Result<()> {
         None => Vec::new(),
     };
 
+    if paired {
+        return run_paired(
+            &args,
+            adapter_mode,
+            adapters,
+            contaminants,
+            &ignored_modules,
+        );
+    }
     for (reads, destination) in args.reads.iter().zip(destinations) {
         run_one(
             reads,
@@ -48,12 +63,13 @@ fn run(args: RunArgs) -> Result<()> {
             adapters.clone(),
             contaminants.clone(),
             &ignored_modules,
+            None,
         )?;
     }
     Ok(())
 }
 
-fn preflight(args: &RunArgs) -> Result<Vec<OutputDestination>> {
+fn validate_options(args: &RunArgs) -> Result<()> {
     if args.long_profile.is_some() && !matches!(args.mode, ModeArg::Long) {
         bail!("--long-profile requires --mode long");
     }
@@ -63,7 +79,7 @@ fn preflight(args: &RunArgs) -> Result<Vec<OutputDestination>> {
     if args.threads == 0 {
         bail!("--threads must be >= 1");
     }
-    if args.sample_name.is_some() && args.reads.len() > 1 {
+    if args.sample_name.is_some() && args.reads.len() > 1 && !args.paired {
         bail!("--sample-name cannot be used with more than one input file");
     }
     if let Some(name) = &args.sample_name
@@ -86,6 +102,10 @@ fn preflight(args: &RunArgs) -> Result<Vec<OutputDestination>> {
         );
     }
 
+    Ok(())
+}
+
+fn preflight(args: &RunArgs) -> Result<Vec<OutputDestination>> {
     let mut seen_stdin = false;
     let mut seen_outputs = HashSet::new();
     let mut destinations = Vec::with_capacity(args.reads.len());
@@ -150,6 +170,82 @@ fn resolve_output_root(path: &Path) -> Result<PathBuf> {
     }
 }
 
+fn run_paired(
+    args: &RunArgs,
+    mode: Mode,
+    adapters: Arc<AdapterSet>,
+    contaminants: Arc<ContaminantList>,
+    ignored_modules: &[String],
+) -> Result<()> {
+    let first = &args.reads[0];
+    let stem = args.sample_name.clone().unwrap_or_else(|| {
+        if first.as_os_str() == "-" {
+            return "stdin".to_owned();
+        }
+        let name = sample_name_from_path(first).unwrap_or_else(|| "paired".to_owned());
+        for suffix in ["_R1", "_r1", "_1", ".R1", ".r1", ".1"] {
+            if let Some(stem) = name.strip_suffix(suffix)
+                && !stem.is_empty()
+            {
+                return stem.to_owned();
+            }
+        }
+        name
+    });
+    let root = args.out.as_deref().unwrap_or_else(|| {
+        first
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    });
+    let root = resolve_output_root(root)?;
+    let input = super::paired::validate(&args.reads, args.interleaved, mode)?;
+    fs::create_dir_all(&root)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".kira-qc-paired-")
+        .tempdir_in(&root)?;
+    let mut mate_args = args.clone();
+    let mut encodings = [Encoding::Sanger; 2];
+    let sample_names = [format!("{stem}_R1"), format!("{stem}_R2")];
+    let report_names = sample_names.each_ref().map(|name| format!("{name}_fastqc"));
+    for (index, sample) in sample_names.into_iter().enumerate() {
+        mate_args.sample_name = Some(sample.clone());
+        encodings[index] = run_one(
+            &input.paths[index],
+            &mate_args,
+            OutputDestination {
+                root: root.clone(),
+                sample,
+            },
+            mode,
+            adapters.clone(),
+            contaminants.clone(),
+            ignored_modules,
+            Some((
+                staging.path(),
+                &args.reads[if args.interleaved { 0 } else { index }],
+            )),
+        )?;
+    }
+
+    let summary = PathBuf::from(format!("{stem}_paired_summary.tsv"));
+    let mut output = std::io::BufWriter::new(fs::File::create(staging.path().join(&summary))?);
+    input.summary.write(&mut output, encodings)?;
+    std::io::Write::flush(&mut output)?;
+    drop(output);
+    publish_reports(
+        staging,
+        &root,
+        &report_names.each_ref().map(String::as_str),
+        args.noextract,
+        &[summary],
+    )?;
+    if !args.quiet {
+        eprintln!("kira-qc: wrote paired reports for {stem}");
+    }
+    Ok(())
+}
+
 fn run_one(
     reads: &Path,
     args: &RunArgs,
@@ -158,7 +254,8 @@ fn run_one(
     adapters: Arc<AdapterSet>,
     contaminants: Arc<ContaminantList>,
     ignored_modules: &[String],
-) -> Result<()> {
+    paired_input: Option<(&Path, &Path)>,
+) -> Result<Encoding> {
     let log = StatsLog::from_env();
     let t0 = Instant::now();
     let is_stdin = reads.as_os_str() == "-";
@@ -215,6 +312,9 @@ fn run_one(
     if args.sample_name.is_some() {
         output.ctx.file_name.clone_from(&sample_name);
     }
+    if let Some((_, original)) = paired_input {
+        output.ctx.source_filename = Input::Path(original.to_owned()).display_name();
+    }
     log.stage("engine", t_engine);
 
     if !args.quiet {
@@ -227,11 +327,21 @@ fn run_one(
     log.stage("finalize", t_finalize);
 
     fs::create_dir_all(&out_root)?;
-    let staging = tempfile::Builder::new()
-        .prefix(".kira-qc-")
-        .tempdir_in(&out_root)?;
+    let shared_staging = paired_input.map(|(staging, _)| staging);
+    let owned_staging = if shared_staging.is_none() {
+        Some(
+            tempfile::Builder::new()
+                .prefix(".kira-qc-")
+                .tempdir_in(&out_root)?,
+        )
+    } else {
+        None
+    };
+    let staging_path = shared_staging
+        .or_else(|| owned_staging.as_ref().map(tempfile::TempDir::path))
+        .expect("a shared or owned staging directory");
     let report_name = format!("{sample_name}_fastqc");
-    let out_dir = staging.path().join(&report_name);
+    let out_dir = staging_path.join(&report_name);
     fs::create_dir(&out_dir)?;
 
     report::fastqc_txt::write(&out_dir.join("fastqc_data.txt"), &metrics, &output.ctx)?;
@@ -248,7 +358,7 @@ fn run_one(
                 aggregate: &output.agg,
                 memory_limit_mib: args.memory_limit_mib,
                 custom_adapters: args.adapters.is_some(),
-                stdin: is_stdin,
+                stdin: is_stdin || paired_input.is_some_and(|(_, path)| path.as_os_str() == "-"),
             },
         )?;
         extra_files.push("kira_qc.json".to_string());
@@ -277,7 +387,7 @@ fn run_one(
 
     if !args.no_zip {
         let t_zip = Instant::now();
-        report::zip::write_zip_from(staging.path(), &out_dir, &sample_name, &extra_files)
+        report::zip::write_zip_from(staging_path, &out_dir, &sample_name, &extra_files)
             .with_context(|| "failed to create zip output")?;
         log.stage("zip", t_zip);
     }
@@ -285,11 +395,13 @@ fn run_one(
     let html_name = format!("{report_name}.html");
     fs::copy(
         out_dir.join("fastqc_report.html"),
-        staging.path().join(&html_name),
+        staging_path.join(&html_name),
     )?;
-    publish_report(staging, &out_root, &report_name, &html_name, args.noextract)?;
-    if !args.noextract && !args.quiet {
-        eprintln!("kira-qc: wrote {}", out_root.join(&report_name).display());
+    if let Some(staging) = owned_staging {
+        publish_reports(staging, &out_root, &[&report_name], args.noextract, &[])?;
+        if !args.noextract && !args.quiet {
+            eprintln!("kira-qc: wrote {}", out_root.join(&report_name).display());
+        }
     }
 
     log.line(format_args!(
@@ -299,15 +411,15 @@ fn run_one(
         output.agg.total_bases,
         crate::core::stats::fmt_dur(t0.elapsed())
     ));
-    Ok(())
+    Ok(output.ctx.encoding)
 }
 
-fn publish_report(
+fn publish_reports(
     staging: tempfile::TempDir,
     root: &Path,
-    report_name: &str,
-    html_name: &str,
+    report_names: &[&str],
     noextract: bool,
+    extra_files: &[PathBuf],
 ) -> Result<()> {
     use std::io::{BufRead, BufReader, ErrorKind};
 
@@ -320,56 +432,56 @@ fn publish_report(
         .open(root.join(".kira-qc.lock"))?;
     lock.lock()?;
 
-    let existing = root.join(report_name);
-    for directory in [
-        &existing,
-        &existing.join("latex"),
-        &existing.join("latex/tables"),
-        &existing.join("latex/figures"),
-    ] {
-        match fs::symlink_metadata(directory) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => bail!("expected a report directory: {}", directory.display()),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
+    let mut paths = extra_files.to_vec();
+    for &report_name in report_names {
+        let existing = root.join(report_name);
+        for directory in [
+            &existing,
+            &existing.join("latex"),
+            &existing.join("latex/tables"),
+            &existing.join("latex/figures"),
+        ] {
+            match fs::symlink_metadata(directory) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => bail!("expected a report directory: {}", directory.display()),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        paths.push(PathBuf::from(format!("{report_name}.html")));
+        paths.push(PathBuf::from(format!("{report_name}.zip")));
+        let files = [
+            "fastqc_data.txt",
+            "summary.txt",
+            "fastqc_report.html",
+            "kira_qc.json",
+        ];
+        let is_kira_report = match fs::File::open(existing.join(files[0])) {
+            Ok(file) => {
+                let mut lines = BufReader::new(file).lines();
+                lines
+                    .nth(1)
+                    .transpose()?
+                    .is_some_and(|line| line.starts_with("##kira-qc\t"))
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
             Err(error) => return Err(error.into()),
+        };
+        if noextract && !is_kira_report && existing.join(files[0]).exists() {
+            bail!(
+                "cannot publish ZIP beside a foreign report: {}",
+                existing.display()
+            );
         }
-    }
-    let staged = staging.path().join(report_name);
-    let mut paths = vec![
-        PathBuf::from(html_name),
-        PathBuf::from(format!("{report_name}.zip")),
-    ];
-    let files = [
-        "fastqc_data.txt",
-        "summary.txt",
-        "fastqc_report.html",
-        "kira_qc.json",
-    ];
-    let is_kira_report = match fs::File::open(existing.join(files[0])) {
-        Ok(file) => {
-            let mut lines = BufReader::new(file).lines();
-            lines
-                .nth(1)
-                .transpose()?
-                .is_some_and(|line| line.starts_with("##kira-qc\t"))
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => false,
-        Err(error) => return Err(error.into()),
-    };
-    if noextract && !is_kira_report && existing.join(files[0]).exists() {
-        bail!(
-            "cannot publish ZIP beside a foreign report: {}",
-            existing.display()
-        );
-    }
 
-    if !noextract || is_kira_report {
-        paths.extend(files.map(|name| Path::new(report_name).join(name)));
-        paths.extend(
-            managed_latex_files()
-                .into_iter()
-                .map(|name| Path::new(report_name).join(name)),
-        );
+        if !noextract || is_kira_report {
+            paths.extend(files.map(|name| Path::new(report_name).join(name)));
+            paths.extend(
+                managed_latex_files()
+                    .into_iter()
+                    .map(|name| Path::new(report_name).join(name)),
+            );
+        }
     }
     let backup = staging.path().join("backup");
     fs::create_dir(&backup)?;
@@ -392,7 +504,7 @@ fn publish_report(
         }
         for path in &paths {
             let source = staging.path().join(path);
-            if (noextract && source.starts_with(&staged)) || !source.is_file() {
+            if (noextract && path.components().count() > 1) || !source.is_file() {
                 continue;
             }
             let dest = root.join(path);

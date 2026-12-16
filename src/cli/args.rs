@@ -37,6 +37,14 @@ pub struct RunArgs {
     /// Input FASTQ / FASTQ.GZ / BGZF files, or `-` to read from stdin.
     pub reads: Vec<PathBuf>,
 
+    /// Analyze two FASTQ inputs as ordered R1 and R2 mates.
+    #[arg(long, conflicts_with = "interleaved")]
+    pub paired: bool,
+
+    /// Analyze alternating R1 and R2 reads in a single FASTQ input.
+    #[arg(long)]
+    pub interleaved: bool,
+
     /// Output directory. Defaults to the directory holding the input file.
     #[arg(short = 'o', long = "outdir", alias = "out", value_name = "DIR")]
     pub out: Option<PathBuf>,
