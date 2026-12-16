@@ -45,7 +45,7 @@ mod real {
 
     #[derive(Clone, Debug)]
     pub struct BinCounts {
-        cells: Vec<u32>,
+        cells: Vec<u64>,
     }
 
     impl Default for BinCounts {
@@ -58,7 +58,7 @@ mod real {
         #[inline]
         pub fn new() -> Self {
             Self {
-                cells: vec![0u32; KMER_SPACE],
+                cells: vec![0u64; KMER_SPACE],
             }
         }
 
@@ -70,6 +70,11 @@ mod real {
 
         #[inline]
         pub fn get(&self, key: u16) -> u32 {
+            self.count(key).min(u64::from(u32::MAX)) as u32
+        }
+
+        /// Full-width count used by enrichment calculations.
+        pub fn count(&self, key: u16) -> u64 {
             self.cells[key as usize]
         }
 
@@ -279,6 +284,46 @@ mod real {
         }
     }
 
+    /// Sample one eligible window per read with a stable hash of its input index.
+    /// A window containing an ambiguous base is an omitted trial.
+    pub fn sample_kmer(
+        seq: &[u8],
+        read_index: u64,
+        counts: &mut [BinCounts],
+        bin_counts: &mut [u64; BINS],
+        total: &mut u64,
+        timing: Option<&mut UpdateTimings>,
+    ) {
+        if seq.len() < K || counts.is_empty() {
+            return;
+        }
+        let started = timing.as_ref().map(|_| Instant::now());
+        let windows = seq.len() - K + 1;
+        let hash =
+            xxhash_rust::xxh3::xxh3_64_with_seed(&read_index.to_le_bytes(), 0x1f38_70ba_32d9_602d);
+        let start = ((u128::from(hash) * windows as u128) >> 64) as usize;
+        let mut key = 0;
+        let mut valid = true;
+        for &base in &seq[start..start + K] {
+            if let Some(code) = base_code(base) {
+                key = (key << 2) | code as u16;
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if valid {
+            let bin = (start * BINS / seq.len()).min(BINS - 1);
+            counts[bin].add(key);
+            bin_counts[bin] += 1;
+            *total += 1;
+        }
+        if let (Some(started), Some(timing)) = (started, timing) {
+            timing.kmer += started.elapsed();
+            timing.kmer_updates += u64::from(valid);
+        }
+    }
+
     /// Rows for k-mers enriched in any positional bin.
     pub fn build_rows(
         counts: &[BinCounts],
@@ -294,46 +339,39 @@ mod real {
         }
 
         for key in 0..(KMER_SPACE as u16) {
-            let total_for_key: u64 = counts.iter().map(|c| c.get(key) as u64).sum();
+            let total_for_key: u64 = counts.iter().map(|c| c.count(key)).sum();
             if total_for_key == 0 {
                 continue;
             }
             let expected = total_for_key as f64 / total as f64;
-            if expected <= 0.0 {
-                continue;
-            }
-            let mut max_obs = 0.0f64;
-            let mut max_bin = 0usize;
-            let mut max_bin_obs = 0u64;
-            for (b, bc) in counts.iter().enumerate() {
-                let denom = bin_counts[b] as f64;
-                if denom == 0.0 {
+            let mut peak: Option<(f64, f64, usize)> = None;
+            for (bin, bc) in counts.iter().enumerate() {
+                let trials = bin_counts[bin];
+                if trials == 0 {
                     continue;
                 }
-                let obs = bc.get(key) as f64 / denom;
-                let obs_exp = obs / expected;
-                if obs_exp > max_obs {
-                    max_obs = obs_exp;
-                    max_bin = b;
-                    max_bin_obs = bc.get(key) as u64;
-                }
-            }
-            if max_obs >= OBS_EXP_WARN {
-                let p_value = adjusted_enrichment_bound(max_bin_obs, bin_counts[max_bin], expected);
-                if p_value > SIGNIFICANCE {
+                let observed = bc.count(key);
+                let obs_exp = observed as f64 / trials as f64 / expected;
+                if obs_exp < OBS_EXP_WARN {
                     continue;
                 }
-                if max_obs >= OBS_EXP_FAIL {
-                    status = Status::Fail;
-                } else if status != Status::Fail {
-                    status = Status::Warn;
+                let bound = adjusted_enrichment_bound(observed, trials, expected);
+                if bound <= SIGNIFICANCE && peak.is_none_or(|(max, _, _)| obs_exp > max) {
+                    peak = Some((obs_exp, bound, bin));
                 }
+            }
+            if let Some((obs_exp, p_value, bin)) = peak {
+                status.escalate(if obs_exp >= OBS_EXP_FAIL {
+                    Status::Fail
+                } else {
+                    Status::Warn
+                });
                 rows.push(KmerRow {
                     sequence: decode_kmer(key),
                     count: total_for_key,
                     p_value,
-                    obs_exp: max_obs,
-                    max_pos: bin_mid_position(max_bin, max_len),
+                    obs_exp,
+                    max_pos: bin_mid_position(bin, max_len),
                 });
             }
         }
@@ -430,6 +468,9 @@ mod stub {
         pub fn get(&self, _key: u16) -> u32 {
             0
         }
+        pub fn count(&self, _key: u16) -> u64 {
+            0
+        }
         pub fn merge(&mut self, _other: &BinCounts) {}
     }
 
@@ -454,6 +495,16 @@ mod stub {
     pub fn update_kmers(
         _seq: &[u8],
         _len: usize,
+        _counts: &mut [BinCounts],
+        _bin_counts: &mut [u64; BINS],
+        _total: &mut u64,
+        _timing: Option<&mut crate::core::metrics::UpdateTimings>,
+    ) {
+    }
+
+    pub fn sample_kmer(
+        _seq: &[u8],
+        _read_index: u64,
         _counts: &mut [BinCounts],
         _bin_counts: &mut [u64; BINS],
         _total: &mut u64,

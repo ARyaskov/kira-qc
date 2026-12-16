@@ -383,9 +383,9 @@ impl Agg {
         }
 
         if self.cfg.kmer_enabled && len >= kmer_content::K {
-            kmer_content::update_kmers(
+            kmer_content::sample_kmer(
                 read.seq,
-                len,
+                read_index,
                 &mut self.kmer_bins,
                 &mut self.kmer_bin_counts,
                 &mut self.kmer_total,
@@ -686,12 +686,7 @@ impl Agg {
             self.build_fastqc_adapter_content(ctx, max_len as usize);
 
         let (kmer_rows, kmer_status) = if ctx.mode == Mode::Short && ctx.kmer_enabled {
-            kmer_content::build_rows(
-                &self.kmer_bins,
-                &self.kmer_bin_counts,
-                self.kmer_total,
-                max_len,
-            )
+            kmer_content::build_rows(&self.kmer_bins, &self.kmer_bin_counts, self.kmer_total, 100)
         } else {
             (Vec::new(), Status::Pass)
         };
@@ -736,6 +731,7 @@ impl Agg {
             long_length,
             long_quality: (ctx.mode == Mode::Long).then(|| self.build_long_quality()),
             kmer_rows,
+            kmer_sampled_windows: self.kmer_total,
             statuses,
         }
     }
@@ -1214,6 +1210,7 @@ pub struct FinalMetrics {
     pub long_length: Option<LongLengthSummary>,
     pub long_quality: Option<LongQualitySummary>,
     pub kmer_rows: Vec<KmerRow>,
+    pub kmer_sampled_windows: u64,
     pub statuses: Statuses,
 }
 

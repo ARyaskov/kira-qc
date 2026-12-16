@@ -117,3 +117,75 @@ fn p_values_are_real_probabilities() {
         assert!((0.0..=1.0).contains(&p), "obs={obs} p={p}");
     }
 }
+
+#[test]
+fn insignificant_peak_does_not_hide_significant_bin() {
+    use kira_qc::core::metrics::kmer_content::build_rows;
+    let mut counts = vec![BinCounts::new(); BINS];
+    for (bin, observations) in [(0, 1), (1, 400), (2, 599)] {
+        for _ in 0..observations {
+            counts[bin].add(0);
+        }
+    }
+    let (rows, _) = build_rows(&counts, &[1, 1000, 8999, 0, 0, 0, 0, 0, 0, 0], 10_000, 100);
+    assert_eq!(rows[0].max_pos, 15);
+    assert_eq!(rows[0].obs_exp, 4.0);
+}
+
+#[test]
+fn cli_kmer_sampling_discriminates_planted_positional_signal() {
+    use std::io::Write;
+    use std::process::Command;
+
+    let directory = tempfile::tempdir().unwrap();
+    for signal in [false, true] {
+        let name = if signal { "signal" } else { "background" };
+        let path = directory.path().join(format!("{name}.fastq"));
+        let mut stream = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        let mut random = 0x5af9_1312_fce1_d988u64;
+        for i in 0..10_000 {
+            let mut read = [0; 100];
+            for base in &mut read {
+                random = random
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                *base = b"ACGT"[(random >> 62) as usize];
+            }
+            if signal {
+                read[..7].fill(b'T');
+            }
+            writeln!(
+                stream,
+                "@read{i}\n{}\n+\n{}",
+                std::str::from_utf8(&read).unwrap(),
+                "I".repeat(100)
+            )
+            .unwrap();
+        }
+        stream.flush().unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_kira-qc"))
+            .args(["--quiet", "--kmers", "--no-zip", "--json", "-t", "2"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report_dir = directory.path().join(format!("{name}_fastqc"));
+        let table = std::fs::read_to_string(report_dir.join("fastqc_data.txt")).unwrap();
+        let kmer = table.split(">>Kmer Content\t").nth(1).unwrap();
+        if signal {
+            assert!(kmer.starts_with("fail\n"));
+            assert!(
+                kmer.lines()
+                    .any(|row| row.starts_with("TTTTTTT\t") && row.ends_with("\t5"))
+            );
+        } else {
+            assert!(kmer.starts_with("pass\n"));
+        }
+        let json = std::fs::read_to_string(report_dir.join("kira_qc.json")).unwrap();
+        assert!(json.contains(r#""kmer_sampled_windows": 10000"#));
+    }
+}

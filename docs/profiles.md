@@ -29,3 +29,15 @@ Q30, the mean error probability across bases and a sparse length-by-read-quality
 histogram. Read fractions use probability-averaged quality before rounding and
 exclude empty reads. The joint histogram uses rounded read-quality bins. Base
 fractions use the individual base qualities.
+
+## Positional k-mer enrichment
+
+`--kmers` samples one k-mer start per eligible read using a fixed hash of the
+input read index. Windows containing ambiguous bases are omitted. Counts reflect
+the sample, and positions are the midpoints of relative bins, expressed as
+percentages of read length. The bound uses random placement conditional on the
+sampled motif total and bin sizes, adjusted over all motifs and bins. It assumes
+a homogeneous background across bins and independent reads. PCR duplicates and
+mixtures of libraries can violate those assumptions. Each bin is evaluated, and
+only bins meeting both the enrichment and adjusted probability criteria are
+eligible for reporting.

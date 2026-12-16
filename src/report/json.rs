@@ -427,12 +427,26 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
     }
 
     if modules.contains(&ModuleId::KmerContent) {
+        kv_str(&mut o, 1, "kmer_model", "one_window_per_read", true);
+        kv_num(
+            &mut o,
+            1,
+            "kmer_sampled_windows",
+            metrics.kmer_sampled_windows as f64,
+            true,
+        );
         array_of_objects(&mut o, 1, "kmer_content", &metrics.kmer_rows, |o, r| {
             kv_str(o, 3, "sequence", &r.sequence, true);
             kv_num(o, 3, "count", r.count as f64, true);
-            kv_num(o, 3, "p_value", r.p_value, true);
+            kv_num(o, 3, "adjusted_probability_bound", r.p_value, true);
             kv_num(o, 3, "obs_exp_max", r.obs_exp, true);
-            kv_num(o, 3, "max_obs_exp_position", r.max_pos as f64, false);
+            kv_num(
+                o,
+                3,
+                "relative_position_percent",
+                f64::from(r.max_pos),
+                false,
+            );
         });
     }
 

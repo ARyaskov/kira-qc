@@ -812,19 +812,26 @@ fn adapter_content(out: &mut String, metrics: &FinalMetrics, ctx: &FinalizeConte
 fn kmer_content(out: &mut String, metrics: &FinalMetrics) -> Result<()> {
     module_desc(
         out,
-        "K-mers enriched at particular positions. This is a heuristic: strong enrichment usually means adapters, primers or low-complexity sequence.",
+        "Positional k-mer enrichment from one deterministically sampled window per read.",
+    )?;
+    note(
+        out,
+        &format!(
+            "{} valid windows. The adjusted probability bound assumes independent reads with a stable background across positional bins.",
+            fmt_int(metrics.kmer_sampled_windows)
+        ),
     )?;
     if metrics.kmer_rows.is_empty() {
         writeln!(
             out,
-            "<p class=\"desc\">No k-mer showed positional enrichment above 3x.</p>"
+            "<p class=\"desc\">No k-mer met both the enrichment and adjusted probability criteria.</p>"
         )?;
         return Ok(());
     }
     table(out, "Data", |o| {
         writeln!(
             o,
-            "<tr><th>Sequence</th><th>Count</th><th>P-value</th><th>Obs/Exp Max</th><th>Max Obs/Exp Position</th></tr>"
+            "<tr><th>Sequence</th><th>Sampled Count</th><th>Adjusted Probability Bound</th><th>Obs/Exp Max</th><th>Relative Position (%)</th></tr>"
         )?;
         for r in &metrics.kmer_rows {
             writeln!(

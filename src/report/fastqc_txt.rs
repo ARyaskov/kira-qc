@@ -297,7 +297,7 @@ fn write_adapter_content(
 fn write_kmer_content(w: &mut dyn Write, metrics: &FinalMetrics) -> Result<()> {
     writeln!(
         w,
-        "#Sequence\tCount\tPValue\tObs/Exp Max\tMax Obs/Exp Position"
+        "#Sequence\tSampled Count\tAdjusted Probability Bound\tObs/Exp Max\tRelative Position (%)"
     )?;
     for row in &metrics.kmer_rows {
         writeln!(
