@@ -354,6 +354,13 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
     }
 
     if modules.contains(&ModuleId::Overrepresented) {
+        kv_str(
+            &mut o,
+            1,
+            "contaminant_database",
+            &metrics.contaminant_database,
+            true,
+        );
         array_of_objects(
             &mut o,
             1,
@@ -363,7 +370,25 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
                 kv_str(o, 3, "sequence", &r.sequence, true);
                 kv_num(o, 3, "count", r.count as f64, true);
                 kv_num(o, 3, "percent", r.percent, true);
-                kv_str(o, 3, "possible_source", &r.source, false);
+                kv_str(o, 3, "possible_source", &r.source, true);
+                indent(o, 3);
+                o.push_str("\"matches\": [");
+                for (i, hit) in r.contaminant_matches.iter().enumerate() {
+                    if i > 0 {
+                        o.push_str(", ");
+                    }
+                    let _ = write!(
+                        o,
+                        "{{\"name\": {}, \"reverse_complement\": {}, \"overlap_bp\": {}, \"mismatches\": {}, \"identity_percent\": {}, \"reference_coverage_percent\": {}}}",
+                        quote(&hit.name),
+                        hit.reverse_complement,
+                        hit.overlap,
+                        hit.mismatches,
+                        num(hit.identity_percent()),
+                        num(hit.reference_coverage_percent()),
+                    );
+                }
+                o.push_str("]\n");
             },
         );
     }

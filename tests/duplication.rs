@@ -203,3 +203,38 @@ fn cli_duplication_strategies_count_late_occurrences() {
         );
     }
 }
+
+#[test]
+fn cli_attributes_reverse_complements_with_mismatches_and_ties() {
+    use std::process::Command;
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("reads.fastq");
+    let list = root.path().join("contaminants.txt");
+    let reference = "CTTACAAGTCAGACTGGCGTCATG";
+    let query = "CATGACGACAGTCTGACTTGTAAG";
+    std::fs::write(&list, format!("Alpha\t{reference}\nBeta\t{reference}\n")).unwrap();
+    std::fs::write(
+        &input,
+        format!("@read\n{query}\n+\n{}\n", "5".repeat(query.len())),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kira-qc"))
+        .arg(&input)
+        .args(["--quiet", "--json", "--no-zip", "-t", "1", "--contaminants"])
+        .arg(&list)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = root.path().join("reads_fastqc");
+    let json = std::fs::read_to_string(report.join("kira_qc.json")).unwrap();
+    assert!(json.contains("\"contaminant_database\": \"custom-"));
+    for name in ["Alpha", "Beta"] {
+        assert!(json.contains(&format!(
+            "{{\"name\": \"{name}\", \"reverse_complement\": true, \"overlap_bp\": 24, \"mismatches\": 1, \"identity_percent\": 95.833333, \"reference_coverage_percent\": 100}}"
+        )), "{json}");
+    }
+}

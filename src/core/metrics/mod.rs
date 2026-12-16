@@ -726,6 +726,7 @@ impl Agg {
             duplication,
             duplication_summary: dup_summary,
             overrepresented,
+            contaminant_database: self.cfg.contaminants.database().to_string(),
             adapter_content,
             adapter_names: self.cfg.adapters.names(),
             fastqc_adapter_content,
@@ -942,11 +943,13 @@ impl Agg {
         let mut overrep = Vec::new();
         for (seq, count, _first) in self.seq_tracker.entries() {
             if u128::from(count) * 1_000 >= u128::from(window_reads) {
+                let (source, contaminant_matches) = self.cfg.contaminants.attribute(seq);
                 overrep.push(OverrepRow {
                     sequence: String::from_utf8_lossy(seq).into_owned(),
                     count,
                     percent: count as f64 * 100.0 / window_reads as f64,
-                    source: self.cfg.contaminants.classify(seq),
+                    source,
+                    contaminant_matches,
                 });
             }
         }
@@ -1200,6 +1203,7 @@ pub struct FinalMetrics {
     pub duplication: Vec<DuplicationRow>,
     pub duplication_summary: Option<DuplicationSummary>,
     pub overrepresented: Vec<OverrepRow>,
+    pub contaminant_database: String,
     pub adapter_content: Vec<AdapterRow>,
     pub adapter_names: Vec<String>,
     pub fastqc_adapter_content: Vec<AdapterRow>,

@@ -4,9 +4,9 @@
 //! derives both modules from one exact sequence table, and so do we. This file
 //! only answers "what is this sequence?".
 
-use crate::core::metrics::adapter_content::parse_named_sequences;
+use crate::core::metrics::adapter_content::{parse_named_sequences, revcomp};
 pub use crate::core::metrics::duplication::OverrepRow;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -117,12 +117,50 @@ pub const DEFAULT_CONTAMINANTS: [(&str, &str); 30] = [
     ("PolyG", "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"),
 ];
 
-/// Shortest exact overlap that counts as a hit.
 const MIN_OVERLAP: usize = 20;
+pub const BUILTIN_CONTAMINANT_DATABASE: &str = "kira-qc-contaminants-v1";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContaminantMatch {
+    pub name: String,
+    pub reverse_complement: bool,
+    pub overlap: usize,
+    pub mismatches: usize,
+    pub reference_length: usize,
+}
+
+impl ContaminantMatch {
+    pub fn identity_percent(&self) -> f64 {
+        100.0 * (self.overlap - self.mismatches) as f64 / self.overlap as f64
+    }
+
+    pub fn reference_coverage_percent(&self) -> f64 {
+        100.0 * self.overlap as f64 / self.reference_length as f64
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Contaminant {
+    name: String,
+    forward: Vec<u8>,
+    reverse: Vec<u8>,
+}
+
+impl Contaminant {
+    fn new(name: String, forward: Vec<u8>) -> Self {
+        let reverse = revcomp(&forward);
+        Self {
+            name,
+            forward,
+            reverse,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ContaminantList {
-    entries: Vec<(String, Vec<u8>)>,
+    entries: Vec<Contaminant>,
+    database: String,
 }
 
 impl ContaminantList {
@@ -132,23 +170,41 @@ impl ContaminantList {
             Arc::new(ContaminantList {
                 entries: DEFAULT_CONTAMINANTS
                     .iter()
-                    .map(|(name, seq)| ((*name).to_string(), seq.as_bytes().to_vec()))
+                    .map(|(name, seq)| {
+                        Contaminant::new((*name).to_string(), seq.as_bytes().to_vec())
+                    })
                     .collect(),
+                database: BUILTIN_CONTAMINANT_DATABASE.to_string(),
             })
         })
         .clone()
     }
 
-    /// Load a FastQC-format contaminant list: `name<TAB>sequence`, `#` comments.
     pub fn from_file(path: &Path) -> Result<Arc<ContaminantList>> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read contaminant list {}", path.display()))?;
-        let entries = parse_named_sequences(&text)
+        let mut entries = Vec::new();
+        for (name, sequence) in parse_named_sequences(&text)
             .with_context(|| format!("failed to parse contaminant list {}", path.display()))?
-            .into_iter()
-            .map(|(name, seq)| (name, seq.into_bytes()))
-            .collect();
-        Ok(Arc::new(ContaminantList { entries }))
+        {
+            ensure!(
+                sequence
+                    .bytes()
+                    .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T' | b'N')),
+                "contaminant '{}' contains unsupported symbols (allowed: A, C, G, T, literal N)",
+                name
+            );
+            entries.push(Contaminant::new(name, sequence.into_bytes()));
+        }
+        let database = format!(
+            "custom-{:016x}",
+            xxhash_rust::xxh3::xxh3_64(text.as_bytes())
+        );
+        Ok(Arc::new(ContaminantList { entries, database }))
+    }
+
+    pub fn database(&self) -> &str {
+        &self.database
     }
 
     pub fn len(&self) -> usize {
@@ -159,70 +215,99 @@ impl ContaminantList {
         self.entries.is_empty()
     }
 
-    /// FastQC-style attribution: report the contaminant with the longest exact
-    /// overlap, along with how much of it matched.
     pub fn classify(&self, seq: &[u8]) -> String {
-        if seq.is_empty() {
-            return "No Hit".to_string();
-        }
-        if let Some(base) = homopolymer_base(seq) {
-            return format!("Poly-{}", base as char);
-        }
+        self.attribute(seq).0
+    }
 
-        let mut best: Option<(&str, usize, usize)> = None;
-        for (name, contaminant) in &self.entries {
-            let overlap = longest_common_run(seq, contaminant);
-            let required = MIN_OVERLAP.min(contaminant.len());
-            if overlap < required {
+    pub fn attribute(&self, seq: &[u8]) -> (String, Vec<ContaminantMatch>) {
+        if let Some(base) = homopolymer_base(seq) {
+            return (format!("Poly-{}", base as char), Vec::new());
+        }
+        let mut hits = Vec::new();
+        let mut best_rank = (0, std::cmp::Reverse(usize::MAX));
+        for entry in &self.entries {
+            let min_available = entry.forward.len().min(seq.len());
+            let minimum = MIN_OVERLAP.min(min_available);
+            if minimum == 0 || (seq.len() < 8 && seq.len() < entry.forward.len()) {
                 continue;
             }
-            let better = match best {
-                None => true,
-                Some((_, best_overlap, _)) => overlap > best_overlap,
+            let allow_mismatch = min_available >= MIN_OVERLAP;
+            for (reverse_complement, reference) in [(false, &entry.forward), (true, &entry.reverse)]
+            {
+                let (overlap, mismatches) = longest_overlap(seq, reference, allow_mismatch);
+                if overlap < minimum {
+                    continue;
+                }
+                let rank = (overlap, std::cmp::Reverse(mismatches));
+                if rank < best_rank {
+                    continue;
+                }
+                if rank > best_rank {
+                    hits.clear();
+                    best_rank = rank;
+                }
+                hits.push(ContaminantMatch {
+                    name: entry.name.clone(),
+                    reverse_complement,
+                    overlap,
+                    mismatches,
+                    reference_length: reference.len(),
+                });
+            }
+        }
+        hits.sort_unstable_by(|a, b| {
+            (&a.name, a.reverse_complement, a.reference_length).cmp(&(
+                &b.name,
+                b.reverse_complement,
+                b.reference_length,
+            ))
+        });
+        hits.dedup();
+        let source =
+            if hits.is_empty() {
+                "No Hit".to_string()
+            } else {
+                hits.iter().map(|hit| format!(
+                "{} ({}; {} bp; {:.1}% identity; {:.1}% reference coverage; {} mismatches)",
+                hit.name,
+                if hit.reverse_complement { "reverse complement" } else { "forward" },
+                hit.overlap,
+                hit.identity_percent(),
+                hit.reference_coverage_percent(),
+                hit.mismatches,
+            )).collect::<Vec<_>>().join(" / ")
             };
-            if better {
-                best = Some((name, overlap, contaminant.len()));
-            }
-        }
-
-        match best {
-            Some((name, overlap, c_len)) => {
-                let pct = overlap as f64 * 100.0 / c_len as f64;
-                format!("{} ({:.0}% over {}bp)", name, pct, overlap)
-            }
-            None => "No Hit".to_string(),
-        }
+        (source, hits)
     }
 }
 
-/// Longest exact common substring between two sequences, case-folded.
-fn longest_common_run(a: &[u8], b: &[u8]) -> usize {
-    if a.is_empty() || b.is_empty() {
-        return 0;
-    }
-    let mut best = 0usize;
-    // Slide `b` across `a` and measure the longest run of equal bases at each
-    // offset. Both inputs are at most a few dozen bases and this only runs for
-    // the handful of sequences that get reported.
+/// Scan each ungapped alignment and keep its longest window with the allowed mismatches.
+fn longest_overlap(a: &[u8], b: &[u8], allow_mismatch: bool) -> (usize, usize) {
+    let mut best = (0, std::cmp::Reverse(0));
     let a_len = a.len() as isize;
     let b_len = b.len() as isize;
     for offset in -(b_len - 1)..a_len {
-        let mut run = 0usize;
-        let start = offset.max(0);
+        let mut start = offset.max(0);
+        let mut last_mismatch = None;
         let end = (offset + b_len).min(a_len);
-        for i in start..end {
-            let bi = i - offset;
-            if (a[i as usize] & 0xDF) == (b[bi as usize] & 0xDF) {
-                run += 1;
-                if run > best {
-                    best = run;
+        for position in offset.max(0)..end {
+            if !a[position as usize].eq_ignore_ascii_case(&b[(position - offset) as usize]) {
+                if allow_mismatch {
+                    if let Some(previous) = last_mismatch.replace(position) {
+                        start = previous + 1;
+                    }
+                } else {
+                    start = position + 1;
                 }
-            } else {
-                run = 0;
             }
+            let rank = (
+                (position + 1 - start) as usize,
+                std::cmp::Reverse(usize::from(last_mismatch.is_some())),
+            );
+            best = best.max(rank);
         }
     }
-    best
+    (best.0, best.1.0)
 }
 
 /// Reads made almost entirely of one base, allowing a little noise.
@@ -279,9 +364,9 @@ mod tests {
 
     #[test]
     fn longest_common_run_finds_the_overlap() {
-        assert_eq!(longest_common_run(b"AAACGTACGTAAA", b"CGTACGT"), 7);
-        assert_eq!(longest_common_run(b"AAAA", b"CCCC"), 0);
-        assert_eq!(longest_common_run(b"acgtacgt", b"ACGTACGT"), 8);
+        assert_eq!(longest_overlap(b"AAACGTACGTAAA", b"CGTACGT", false), (7, 0));
+        assert_eq!(longest_overlap(b"AAAA", b"CCCC", false), (0, 0));
+        assert_eq!(longest_overlap(b"acgtacgt", b"ACGTACGT", false), (8, 0));
     }
 
     #[test]

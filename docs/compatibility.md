@@ -36,6 +36,16 @@ can fit the longest probe. Once an adapter is found, it contributes at
 every subsequent reported start coordinate. `fastqc_adapter_status` applies
 the 5% and 10% thresholds to that table.
 
+## Contaminant attribution
+
+The versioned built-in catalogue and custom lists are searched on both
+strands. An ungapped overlap of at least 20 bases allows one mismatch.
+Shorter matches require an exact match across the shorter sequence.
+Candidates are ranked by overlap length and then by the number of
+mismatches, retaining every tied match. JSON records orientation, overlap,
+mismatches, percent identity, and coverage of the reference separately.
+Attribution is based on the reported sequence key.
+
 Explicit sample names override the FastQC Filename field for both files and
 stdin so MultiQC can distinguish identically named inputs. JSON keeps the
 original filename. The FastQC text exchange format always includes Basic

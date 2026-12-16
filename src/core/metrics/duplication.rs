@@ -86,6 +86,7 @@ pub struct OverrepRow {
     pub count: u64,
     pub percent: f64,
     pub source: String,
+    pub contaminant_matches: Vec<super::overrepresented::ContaminantMatch>,
 }
 
 /// One tracked sequence.
