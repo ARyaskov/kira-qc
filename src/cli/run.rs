@@ -198,8 +198,11 @@ fn run_one(
     };
 
     let t_engine = Instant::now();
-    let output =
+    let mut output =
         engine::run(config).with_context(|| format!("failed to analyse {}", reads.display()))?;
+    if args.sample_name.is_some() {
+        output.ctx.file_name.clone_from(&sample_name);
+    }
     log.stage("engine", t_engine);
 
     if !args.quiet {

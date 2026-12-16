@@ -133,6 +133,25 @@ def verify_directory_import(binary, root):
     assert float(imported["rerun"]["Total Sequences"]) == 9
 
 
+def verify_named_files(binary, root):
+    output = root / "named"
+    limits = root / "limits.txt"
+    limits.write_text("basic_statistics ignore 1\n")
+    for idx in (1, 2):
+        sample = root / f"lane{idx}" / "reads.fastq"
+        sample.parent.mkdir()
+        sample.write_bytes(b"@read\nACGT\n+\n5555\n" * idx)
+        run(str(binary), str(sample), "--sample-name", f"patient{idx}", "-o",
+            str(output), "--json", "--quiet", "--limits", str(limits))
+        data = json.loads((output / f"patient{idx}_fastqc/kira_qc.json").read_text())
+        assert data["filename"] == "reads.fastq"
+        assert "basic_statistics" not in data
+    rows = multiqc(root / "multiqc-named", sorted(output.glob("*.zip")))
+    assert {k: int(float(v["Total Sequences"])) for k, v in rows.items()} == {
+        "patient1": 1, "patient2": 2
+    }
+
+
 def verify(binary, fastqc, root):
     sample = root / "oracle.fastq"
     sequence = b"GCNN" + b"ACGT" * 24
@@ -196,6 +215,7 @@ if __name__ == "__main__":
     parser.add_argument("fastqc_directory", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory() as temp:
+        verify_named_files(args.binary.resolve(), Path(temp))
         verify_gc(args.binary.resolve(), args.fastqc_directory.resolve(), Path(temp))
         verify_tiles(args.binary.resolve(), args.fastqc_directory.resolve(), Path(temp))
         verify_imported_metric_statuses(Path(temp))

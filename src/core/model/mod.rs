@@ -70,6 +70,7 @@ pub struct FinalizeContext {
     pub encoding_source: &'static str,
     pub encoding_ambiguous: bool,
     pub file_name: String,
+    pub source_filename: String,
     pub sample_name: String,
     pub mode: Mode,
     /// Emit one row per base instead of FastQC base groups.

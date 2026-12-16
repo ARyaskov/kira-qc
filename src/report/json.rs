@@ -34,7 +34,7 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
         true,
     );
     kv_str(&mut o, 1, "generated_at", &format_timestamp(ts), true);
-    kv_str(&mut o, 1, "filename", &ctx.file_name, true);
+    kv_str(&mut o, 1, "filename", &ctx.source_filename, true);
     kv_str(&mut o, 1, "sample_name", &ctx.sample_name, true);
     kv_str(
         &mut o,

@@ -19,7 +19,12 @@ pub fn write_to(w: &mut dyn Write, metrics: &FinalMetrics, ctx: &FinalizeContext
     writeln!(w, "##FastQC\t{}", FASTQC_FORMAT_VERSION)?;
     writeln!(w, "##kira-qc\t{}", KIRA_QC_VERSION)?;
 
-    for module in active_modules(metrics, ctx) {
+    // MultiQC needs this metadata even when the user hides the basic module.
+    let mut sections = active_modules(metrics, ctx);
+    if !sections.contains(&ModuleId::Basic) {
+        sections.insert(0, ModuleId::Basic);
+    }
+    for module in sections {
         writeln!(
             w,
             ">>{}\t{}",

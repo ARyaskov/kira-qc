@@ -23,3 +23,8 @@ fraction as the ratio of distinct retained keys to retained reads. This ratio
 can be noisy for small samples and libraries dominated by a few sequence
 keys. Overrepresentation percentages use the full input count and report
 only the sampled keys.
+
+Explicit sample names override the FastQC Filename field for both files and
+stdin so MultiQC can distinguish identically named inputs. JSON keeps the
+original filename. The FastQC text exchange format always includes Basic
+Statistics as required metadata even if this section is hidden elsewhere.

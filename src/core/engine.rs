@@ -299,6 +299,7 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
             PhredOffsetConfig::Auto if mode == Mode::Long => "long-read default",
             _ => "automatic",
         },
+        source_filename: file_name.clone(),
         file_name,
         sample_name: cfg.sample_name.clone(),
         mode: cfg.mode,

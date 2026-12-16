@@ -1127,6 +1127,7 @@ mod tests {
             encoding_source: "explicit",
             encoding_ambiguous: false,
             file_name: "test.fastq".into(),
+            source_filename: "test.fastq".into(),
             sample_name: "test".into(),
             mode,
             nogroup: false,
