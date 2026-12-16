@@ -252,7 +252,7 @@ impl Agg {
         phred_offset: u8,
         read_index: u64,
         timing: Option<&mut UpdateTimings>,
-        longest_read_so_far: Option<usize>,
+        packed: Option<(usize, Option<u64>)>,
     ) {
         let len = read.seq.len();
 
@@ -267,14 +267,7 @@ impl Agg {
         self.total_bases += len as u64;
 
         match self.cfg.mode {
-            Mode::Short => self.update_short(
-                read,
-                len,
-                phred_offset,
-                read_index,
-                timing,
-                longest_read_so_far,
-            ),
+            Mode::Short => self.update_short(read, len, phred_offset, read_index, timing, packed),
             Mode::Long => self.update_long(read, len, phred_offset),
         }
     }
@@ -288,7 +281,7 @@ impl Agg {
         phred_offset: u8,
         read_index: u64,
         timing: Option<&mut UpdateTimings>,
-        longest_read_so_far: Option<usize>,
+        packed: Option<(usize, Option<u64>)>,
     ) {
         if self.per_pos_qual.len() < len {
             self.per_pos_qual.resize(len, [0u64; MAX_Q + 1]);
@@ -308,6 +301,10 @@ impl Agg {
         let mut n_count: u64 = 0;
         let mut sum_q: u64 = 0;
 
+        let tile_key = packed.map_or_else(|| read.tile.map(u64::from), |(_, tile)| tile);
+        let mut tile = tile_key
+            .filter(|_| self.cfg.per_tile_enabled)
+            .and_then(|key| self.per_tile.prepare(key, len));
         for i in 0..len {
             let bc = &mut per_pos_base[i];
             match BASE_LUT[(seq[i] & 0xDF) as usize] {
@@ -333,6 +330,9 @@ impl Agg {
             }
 
             let q = (qual[i].saturating_sub(phred_offset) as usize).min(MAX_Q);
+            if let Some(acc) = tile.as_deref_mut() {
+                acc.observe(i, q as u64);
+            }
             per_pos_qual[i][q] += 1;
             sum_q += q as u64;
         }
@@ -352,8 +352,9 @@ impl Agg {
             if self.adapter_deltas.len() < cells {
                 self.adapter_deltas.resize(cells, 0);
             }
-            let max_len =
-                longest_read_so_far.unwrap_or_else(|| self.adapter_deltas.len() / stride - 1);
+            let max_len = packed
+                .map(|(max, _)| max)
+                .unwrap_or_else(|| self.adapter_deltas.len() / stride - 1);
             let fastqc_limit = (max_len > self.longest_adapter_probe)
                 .then(|| max_len - self.longest_adapter_probe);
             let mut starts = [None; MAX_ADAPTERS];
@@ -376,12 +377,6 @@ impl Agg {
 
         if self.cfg.seq_tracking_enabled && self.in_dup_window(read_index) {
             self.seq_tracker.add(read.seq, read_index);
-        }
-
-        if self.cfg.per_tile_enabled
-            && let Some(tile) = read.tile
-        {
-            self.per_tile.add(tile, qual, phred_offset);
         }
 
         if self.cfg.kmer_enabled && len >= kmer_content::K {
@@ -571,8 +566,8 @@ impl Agg {
     }
 
     /// Number of reads that reach each 0-based position.
-    fn reads_reaching(&self, positions: usize) -> Vec<u64> {
-        let mut lengths = self.length_hist.iter_sorted().into_iter().rev().peekable();
+    fn reads_reaching(sorted: &[(u64, u64)], positions: usize) -> Vec<u64> {
+        let mut lengths = sorted.iter().copied().rev().peekable();
         let mut reaching = vec![0; positions];
         let mut count = 0;
         for (position, value) in reaching.iter_mut().enumerate().rev() {
@@ -694,7 +689,16 @@ impl Agg {
         let (duplication, overrepresented, duplication_status, overrep_status, dup_summary) =
             self.build_duplication(ctx);
 
-        let (adapter_content, adapter_status) = self.build_adapter_content(ctx, &groups);
+        let adapter_position_coverage = Self::reads_reaching(
+            &lengths,
+            self.adapter_deltas
+                .len()
+                .checked_div(self.adapter_stride)
+                .unwrap_or_default()
+                .saturating_sub(1),
+        );
+        let (adapter_content, adapter_status) =
+            self.build_adapter_content(ctx, &groups, &adapter_position_coverage);
         let (fastqc_adapter_content, fastqc_adapter_status) =
             self.build_fastqc_adapter_content(ctx, max_len as usize);
 
@@ -744,13 +748,7 @@ impl Agg {
             adapter_names: self.cfg.adapters.names(),
             fastqc_adapter_content,
             fastqc_adapter_status,
-            adapter_position_coverage: self.reads_reaching(
-                self.adapter_deltas
-                    .len()
-                    .checked_div(self.adapter_stride)
-                    .unwrap_or_default()
-                    .saturating_sub(1),
-            ),
+            adapter_position_coverage,
             per_seq_n,
             long_length,
             long_quality: (ctx.mode == Mode::Long).then(|| self.build_long_quality()),
@@ -994,6 +992,7 @@ impl Agg {
         &self,
         ctx: &FinalizeContext,
         groups: &[BaseGroup],
+        reaching: &[u64],
     ) -> (Vec<AdapterRow>, Status) {
         let stride = self.adapter_stride;
         let mut rows = Vec::new();
@@ -1022,27 +1021,19 @@ impl Agg {
             return (rows, Status::Pass);
         }
         let positions_tracked = (self.adapter_deltas.len() / stride).saturating_sub(1);
-        let reaching = self.reads_reaching(positions_tracked);
-
         let mut running = [0i64; MAX_ADAPTERS];
-        let mut counts = Vec::with_capacity(positions_tracked * stride);
-        for deltas in self
-            .adapter_deltas
-            .chunks_exact(stride)
-            .take(positions_tracked)
-        {
-            for (total, delta) in running.iter_mut().zip(deltas) {
-                *total += delta;
-                counts.push(*total);
-            }
-        }
-
         for g in groups {
             let mut values = vec![0.0f64; stride];
             let mut positions = 0u32;
             for i in g.range() {
                 if i >= positions_tracked {
                     continue;
+                }
+                for (count, delta) in running
+                    .iter_mut()
+                    .zip(&self.adapter_deltas[i * stride..(i + 1) * stride])
+                {
+                    *count += delta;
                 }
                 // Reads that never reach this position cannot carry adapter
                 // there, so they must not dilute the percentage.
@@ -1051,7 +1042,7 @@ impl Agg {
                     continue;
                 }
                 positions += 1;
-                let row = &counts[i * stride..(i + 1) * stride];
+                let row = &running[..stride];
                 for (v, &count) in values.iter_mut().zip(row) {
                     *v += count as f64 * 100.0 / denom as f64;
                 }
@@ -1351,6 +1342,24 @@ mod tests {
         assert_eq!(m.statuses.overrepresented, Status::Fail);
         assert_eq!(m.overrepresented.len(), 1);
         assert!((m.overrepresented[0].percent - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rolling_adapter_totals_follow_group_boundaries_and_read_ends() {
+        let mut agg = agg(Mode::Short);
+        for (idx, len) in [120, 215, 300].into_iter().enumerate() {
+            let mut seq = vec![b'C'; len];
+            seq[90..102].copy_from_slice(b"AGATCGGAAGAG");
+            agg.update_read(&ReadView::new(&seq, &q(31, len)), 33, idx as u64);
+        }
+        let metrics = agg.finalize(&ctx(Mode::Short));
+        assert_eq!(metrics.adapter_position_coverage[120], 2);
+        for row in metrics.adapter_content {
+            let cycles = row.group.range();
+            let expected =
+                100.0 * cycles.clone().filter(|&i| i >= 90).count() as f64 / cycles.len() as f64;
+            assert!((row.values[0] - expected).abs() < 1e-9);
+        }
     }
 
     #[test]

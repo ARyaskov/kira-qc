@@ -733,14 +733,14 @@ fn run_worker(
                 let view = view_from_offset(&chunk, *off);
                 let index = chunk.first_read_index + i as u64;
                 longest_read_so_far = longest_read_so_far.max(view.seq.len());
+                let tile = tile_key(&mut agg, &chunk, i);
                 agg.update_read_with_timings(
                     &view,
                     phred_offset,
                     index,
                     Some(&mut timing),
-                    Some(longest_read_so_far),
+                    Some((longest_read_so_far, tile)),
                 );
-                update_tile(&mut agg, &chunk, i, view.qual);
             }
             wstats.kmer += timing.kmer;
             wstats.kmer_updates += timing.kmer_updates;
@@ -749,14 +749,14 @@ fn run_worker(
                 let view = view_from_offset(&chunk, *off);
                 let index = chunk.first_read_index + i as u64;
                 longest_read_so_far = longest_read_so_far.max(view.seq.len());
+                let tile = tile_key(&mut agg, &chunk, i);
                 agg.update_read_with_timings(
                     &view,
                     phred_offset,
                     index,
                     None,
-                    Some(longest_read_so_far),
+                    Some((longest_read_so_far, tile)),
                 );
-                update_tile(&mut agg, &chunk, i, view.qual);
             }
         }
 
@@ -784,11 +784,14 @@ fn view_from_offset(chunk: &PackedChunk, off: RecordOffset) -> ReadView<'_> {
 }
 
 #[inline]
-fn update_tile(agg: &mut Agg, chunk: &PackedChunk, index: usize, qual: &[u8]) {
+fn tile_key(agg: &mut Agg, chunk: &PackedChunk, index: usize) -> Option<u64> {
     match chunk.tiles.get(index).copied().unwrap_or(NO_TILE) {
-        NO_TILE => {}
-        TILE_LIMIT_EXCEEDED => agg.per_tile.mark_overflowed(),
-        key => agg.per_tile.add_key(key, qual, chunk.phred_offset),
+        NO_TILE => None,
+        TILE_LIMIT_EXCEEDED => {
+            agg.per_tile.mark_overflowed();
+            None
+        }
+        key => Some(key),
     }
 }
 

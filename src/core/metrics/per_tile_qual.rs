@@ -13,12 +13,17 @@ use rustc_hash::FxHashMap;
 pub const MAX_TILES: usize = 4096;
 
 #[derive(Clone, Debug, Default)]
-struct TileAcc {
+pub(super) struct TileAcc {
     sum: Vec<u64>,
     count: Vec<u64>,
 }
 
 impl TileAcc {
+    pub(super) fn observe(&mut self, cycle: usize, quality: u64) {
+        self.sum[cycle] += quality;
+        self.count[cycle] += 1;
+    }
+
     fn ensure(&mut self, len: usize) {
         if self.sum.len() < len {
             self.sum.resize(len, 0);
@@ -76,21 +81,25 @@ impl PerTileQual {
     }
 
     pub(crate) fn add_key(&mut self, tile: u64, qual: &[u8], phred_offset: u8) {
-        if self.overflowed || qual.is_empty() {
-            return;
+        if let Some(acc) = self.prepare(tile, qual.len()) {
+            for (cycle, &q) in qual.iter().enumerate() {
+                acc.observe(cycle, q.saturating_sub(phred_offset) as u64);
+            }
+        }
+    }
+
+    pub(super) fn prepare(&mut self, tile: u64, len: usize) -> Option<&mut TileAcc> {
+        if self.overflowed || len == 0 {
+            return None;
         }
         self.saw_tile = true;
-        if !self.tiles.contains_key(&tile) && self.tiles.len() >= MAX_TILES {
-            self.overflowed = true;
-            self.tiles.clear();
-            return;
+        if self.tiles.len() >= MAX_TILES && !self.tiles.contains_key(&tile) {
+            self.mark_overflowed();
+            return None;
         }
         let acc = self.tiles.entry(tile).or_default();
-        acc.ensure(qual.len());
-        for (i, &q) in qual.iter().enumerate() {
-            acc.sum[i] += q.saturating_sub(phred_offset) as u64;
-            acc.count[i] += 1;
-        }
+        acc.ensure(len);
+        Some(acc)
     }
 
     pub(crate) fn mark_overflowed(&mut self) {
