@@ -1,6 +1,6 @@
 use crate::core::metrics::{BasicStats, FinalMetrics};
 use crate::core::model::{FinalizeContext, Mode, Status};
-use crate::report::zip::{deterministic_time, list_files_recursive};
+use crate::report::zip::{list_files_recursive, options};
 use crate::report::{ModuleId, active_modules, charts};
 use anyhow::{Context, Result};
 use std::fs;
@@ -10,7 +10,6 @@ use std::sync::OnceLock;
 use svg2pdf::usvg;
 use svg2pdf::{ConversionOptions, PageOptions};
 use zip::ZipWriter;
-use zip::write::FileOptions;
 
 #[derive(Clone, Copy, Debug)]
 pub enum LatexMode {
@@ -334,9 +333,7 @@ fn write_latex_zip(latex_dir: &Path) -> Result<()> {
     let mut zip = ZipWriter::new(file);
     // Fixed timestamps: the main bundle is already reproducible and this one
     // used to embed the current clock.
-    let opts: FileOptions<'static, ()> = FileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .last_modified_time(deterministic_time());
+    let opts = options();
 
     zip.add_directory("latex/", opts)?;
     zip.add_directory("latex/figures/", opts)?;

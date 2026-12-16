@@ -53,8 +53,7 @@ cargo build --release
 
 Build options:
 
-- `--no-default-features` drops the LaTeX/PDF export and cuts the dependency
-  tree from 107 crates to 46.
+- `--no-default-features` omits LaTeX/PDF export and its font and graphics dependencies.
 - `--features no-kmer` strips the K-mer module at compile time. It is already
   off at runtime unless `--kmers` is given.
 

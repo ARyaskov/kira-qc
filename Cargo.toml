@@ -22,14 +22,14 @@ categories = [
 ]
 
 [dependencies]
-anyhow = "1"
+anyhow = "1.0.105"
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5"
 kira-fastq = "0.5.0"
 # Default features drag in zstd-sys, bzip2, lzma and aes; deflate is all a
 # FastQC-style report bundle needs and it keeps `cargo install` free of a C
 # toolchain requirement.
-zip = { version = "7.2.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 aho-corasick = "1"
 svg2pdf = { version = "0.13", optional = true }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
