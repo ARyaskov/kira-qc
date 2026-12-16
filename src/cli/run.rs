@@ -1,4 +1,4 @@
-use crate::cli::args::{Cli, FormatArg, ModeArg, PhredOffsetArg, RunArgs};
+use crate::cli::args::{Cli, DuplicationArg, FormatArg, ModeArg, PhredOffsetArg, RunArgs};
 use crate::core::engine::{self, Input, PhredOffsetConfig, RunConfig};
 use crate::core::metrics::{AdapterSet, ContaminantList};
 use crate::core::model::{Encoding, Mode};
@@ -183,6 +183,14 @@ fn run_one(
         kmer_enabled: args.kmers,
         dup_window: args.dup_window,
         dup_length: args.dup_length,
+        duplication_strategy: match args.dup_strategy {
+            DuplicationArg::Prefix => crate::core::metrics::DuplicationStrategy::Prefix,
+            DuplicationArg::FastQc => crate::core::metrics::DuplicationStrategy::FastQc,
+            DuplicationArg::Sample => crate::core::metrics::DuplicationStrategy::Sample {
+                percent: args.dup_sample_percent,
+            },
+            DuplicationArg::Exact => crate::core::metrics::DuplicationStrategy::Exact,
+        },
         nogroup: args.nogroup,
         adapters,
         contaminants,

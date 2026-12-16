@@ -14,6 +14,31 @@
 //! worker threads.
 
 use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DuplicationStrategy {
+    #[default]
+    Prefix,
+    FastQc,
+    Sample {
+        percent: u8,
+    },
+    Exact,
+}
+
+impl DuplicationStrategy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prefix => "prefix",
+            Self::FastQc => "fastqc",
+            Self::Sample { .. } => "sample",
+            Self::Exact => "exact",
+        }
+    }
+}
+
+const FASTQC_UNIQUE_LIMIT: usize = 100_000;
 
 /// Reads fed to the estimator by default. Counting is exact within the window.
 pub const DEFAULT_DUP_WINDOW: u64 = 1_000_000;
@@ -80,6 +105,8 @@ struct Slot {
 pub struct SeqTracker {
     distinct_cap: usize,
     dup_length: usize,
+    strategy: DuplicationStrategy,
+    freeze_after: u64,
     index: FxHashMap<u64, u32>,
     collisions: FxHashMap<u32, Vec<u32>>,
     slots: Vec<Slot>,
@@ -102,6 +129,8 @@ impl SeqTracker {
         Self {
             distinct_cap: DUP_DISTINCT_CAP,
             dup_length: DUP_TRUNCATE_TO,
+            strategy: DuplicationStrategy::Prefix,
+            freeze_after: 0,
             index: FxHashMap::default(),
             collisions: FxHashMap::default(),
             slots: Vec::new(),
@@ -111,9 +140,15 @@ impl SeqTracker {
         }
     }
 
-    pub(super) fn for_length(length: u16) -> Self {
+    pub(crate) fn for_strategy(length: u16, strategy: DuplicationStrategy) -> Self {
         Self {
             dup_length: usize::from(length),
+            strategy,
+            distinct_cap: if strategy == DuplicationStrategy::FastQc {
+                FASTQC_UNIQUE_LIMIT
+            } else {
+                DUP_DISTINCT_CAP
+            },
             ..Self::new()
         }
     }
@@ -124,6 +159,8 @@ impl SeqTracker {
         Self {
             distinct_cap: DUP_DISTINCT_CAP,
             dup_length: DUP_TRUNCATE_TO,
+            strategy: DuplicationStrategy::Prefix,
+            freeze_after: 0,
             index: FxHashMap::with_capacity_and_hasher(entries, Default::default()),
             collisions: FxHashMap::default(),
             slots: Vec::with_capacity(entries),
@@ -135,6 +172,14 @@ impl SeqTracker {
 
     pub fn observed_reads(&self) -> u64 {
         self.observed_reads
+    }
+
+    pub(crate) fn retained_reads(&self) -> u64 {
+        if self.freeze_after > 0 {
+            self.slots.iter().map(|slot| slot.count).sum()
+        } else {
+            self.observed_reads - self.dropped_reads
+        }
     }
 
     pub fn dropped_reads(&self) -> u64 {
@@ -166,8 +211,20 @@ impl SeqTracker {
         canonical.copy_from_slice(truncated);
         canonical.make_ascii_uppercase();
         let hash = xxhash_rust::xxh3::xxh3_64(canonical);
+        if let DuplicationStrategy::Sample { percent } = self.strategy
+            && percent < 100
+            && u128::from(hash) * 100 >= (1u128 << 64) * u128::from(percent)
+        {
+            return;
+        }
         self.observed_reads += 1;
         self.add_count(canonical, hash, 1, read_index);
+        if self.strategy == DuplicationStrategy::FastQc
+            && self.freeze_after == 0
+            && self.distinct() == self.distinct_cap
+        {
+            self.freeze_after = self.observed_reads;
+        }
     }
 
     fn sequence(&self, slot: Slot) -> &[u8] {
@@ -194,7 +251,9 @@ impl SeqTracker {
         }
 
         if self.slots.len() >= self.distinct_cap {
-            self.dropped_reads += count;
+            if self.strategy != DuplicationStrategy::FastQc {
+                self.dropped_reads += count;
+            }
             return;
         }
 
@@ -239,6 +298,9 @@ impl SeqTracker {
 
     /// Duplication histogram over the tracked window.
     pub fn duplication_levels(&self) -> DuplicationSummary {
+        if self.strategy == DuplicationStrategy::FastQc && self.freeze_after > 0 {
+            return self.fastqc_levels();
+        }
         let mut distinct_at_level = [0u64; 16];
         let mut reads_at_level = [0u64; 16];
         let mut total_distinct: u64 = 0;
@@ -282,8 +344,63 @@ impl SeqTracker {
             total_deduplicated_percent,
             observed_reads: total_reads,
             distinct_reads: total_distinct,
+            strategy: self.strategy,
         }
     }
+
+    fn fastqc_levels(&self) -> DuplicationSummary {
+        let mut by_count = BTreeMap::<u64, u64>::new();
+        let mut observed = 0;
+        for slot in &self.slots {
+            *by_count.entry(slot.count).or_default() += 1;
+            observed += slot.count;
+        }
+        let mut distinct_at_level = [0.0; 16];
+        let mut reads_at_level = [0.0; 16];
+        for (copies, keys) in by_count {
+            let corrected =
+                fastqc_corrected_count(self.freeze_after, self.observed_reads, copies, keys);
+            let level = dup_level_index(copies);
+            distinct_at_level[level] += corrected;
+            reads_at_level[level] += corrected * copies as f64;
+        }
+        let distinct_total: f64 = distinct_at_level.iter().sum();
+        let reads_total: f64 = reads_at_level.iter().sum();
+        let rows = DUP_LEVEL_LABELS
+            .iter()
+            .enumerate()
+            .map(|(i, &level)| DuplicationRow {
+                level,
+                percent_of_deduplicated: 100.0 * distinct_at_level[i] / distinct_total,
+                percent_of_total: 100.0 * reads_at_level[i] / reads_total,
+            })
+            .collect();
+        DuplicationSummary {
+            rows,
+            total_deduplicated_percent: 100.0 * distinct_total / reads_total,
+            observed_reads: observed,
+            distinct_reads: self.distinct() as u64,
+            strategy: self.strategy,
+        }
+    }
+}
+
+/// FastQC 0.12.1, DuplicationLevel.getCorrectedCount. Divide the number of
+/// observed keys by the modeled probability of seeing a key before freezing.
+fn fastqc_corrected_count(freeze: u64, total: u64, copies: u64, keys: u64) -> f64 {
+    if freeze == total || total - freeze < keys || copies > total - freeze {
+        return keys as f64;
+    }
+    let keys = keys as f64;
+    let cutoff = 1.0 - keys / (keys + 0.01);
+    let mut miss = 1.0;
+    for remaining in (total - freeze + 1..=total).rev() {
+        miss *= (remaining - copies) as f64 / remaining as f64;
+        if miss < cutoff {
+            return keys;
+        }
+    }
+    keys / (1.0 - miss)
 }
 
 #[derive(Clone, Debug)]
@@ -294,6 +411,7 @@ pub struct DuplicationSummary {
     pub total_deduplicated_percent: f64,
     pub observed_reads: u64,
     pub distinct_reads: u64,
+    pub strategy: DuplicationStrategy,
 }
 
 /// FastQC status thresholds: warn when more than 30 % of the library is
@@ -332,6 +450,42 @@ pub fn hash_seq(seq: &[u8]) -> u64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn fastqc_freezes_keys_and_corrects_their_frequency_distribution() {
+        let mut tracker = SeqTracker {
+            distinct_cap: 2,
+            ..SeqTracker::for_strategy(50, DuplicationStrategy::FastQc)
+        };
+        for (i, seq) in [b"AA", b"CC", b"GG", b"AA", b"TT"].into_iter().enumerate() {
+            tracker.add(seq, i as u64);
+        }
+        assert_eq!(tracker.freeze_after, 2);
+        assert_eq!(tracker.retained_reads(), 3);
+        assert_eq!(tracker.distinct(), 2);
+        // A singleton appears in the first two of five slots with probability 2/5.
+        // A doublet appears there with probability 1 - C(3,2)/C(5,2) = 7/10.
+        let (single, double) = (2.5, 10.0 / 7.0);
+        let expected = 100.0 * (single + double) / (single + 2.0 * double);
+        let summary = tracker.duplication_levels();
+        assert!((summary.total_deduplicated_percent - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sequence_key_sampling_retains_all_or_none_of_each_key() {
+        let mut tracker = SeqTracker::for_strategy(50, DuplicationStrategy::Sample { percent: 50 });
+        let mut expected = 0;
+        for (i, &key) in [b"AA", b"CC", b"GG", b"TT"].iter().enumerate() {
+            for index in 0..3 {
+                tracker.add(key, (i * 3 + index) as u64);
+            }
+            if hash_seq(key) < 1u64 << 63 {
+                expected += 1;
+            }
+        }
+        assert_eq!(tracker.distinct(), expected);
+        assert_eq!(tracker.retained_reads(), 3 * expected as u64);
+        assert!(tracker.entries().all(|(_, count, _)| count == 3));
+    }
     #[test]
     fn merged_counts_keep_canonical_spelling_and_distinct_hash_collisions() {
         let mut a = SeqTracker::new();

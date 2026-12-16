@@ -73,6 +73,14 @@ pub struct RunArgs {
     #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=i64::from(crate::core::metrics::duplication::MAX_DUP_LENGTH)))]
     pub dup_length: u16,
 
+    /// Select how reads are counted for duplication and overrepresentation.
+    #[arg(long, value_enum, default_value_t = DuplicationArg::Prefix)]
+    pub dup_strategy: DuplicationArg,
+
+    /// Percentage of distinct sequence keys retained in sample mode.
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(1..=100))]
+    pub dup_sample_percent: u8,
+
     /// Do not create the ZIP bundle.
     #[arg(long, default_value_t = false)]
     pub no_zip: bool,
@@ -123,6 +131,15 @@ pub enum PhredOffsetArg {
     P33,
     #[value(name = "64")]
     P64,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum DuplicationArg {
+    Prefix,
+    #[value(name = "fastqc")]
+    FastQc,
+    Sample,
+    Exact,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

@@ -47,6 +47,7 @@ fn config(path: &Path, threads: usize, mode: Mode) -> RunConfig {
         mode,
         kmer_enabled: false,
         dup_length: 50,
+        duplication_strategy: Default::default(),
         dup_window: DEFAULT_DUP_WINDOW,
         nogroup: false,
         adapters: AdapterSet::default_for(mode),

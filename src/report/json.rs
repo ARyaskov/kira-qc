@@ -232,6 +232,13 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
             true,
         );
         kv_bool(&mut o, 2, "whole_file", ctx.dup_window_complete, true);
+        if let Some(summary) = &metrics.duplication_summary {
+            kv_str(&mut o, 2, "strategy", summary.strategy.as_str(), true);
+            if let crate::core::metrics::DuplicationStrategy::Sample { percent } = summary.strategy
+            {
+                kv_num(&mut o, 2, "key_sample_percent", f64::from(percent), true);
+            }
+        }
         indent(&mut o, 2);
         o.push_str("\"levels\": [\n");
         for (i, r) in metrics.duplication.iter().enumerate() {

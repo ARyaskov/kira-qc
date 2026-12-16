@@ -62,6 +62,7 @@ pub struct RunConfig {
     pub kmer_enabled: bool,
     pub dup_window: u64,
     pub dup_length: u16,
+    pub duplication_strategy: crate::core::metrics::DuplicationStrategy,
     pub nogroup: bool,
     pub adapters: Arc<AdapterSet>,
     pub contaminants: Arc<ContaminantList>,
@@ -133,6 +134,13 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
         "duplication comparison length must be in 1..={}",
         crate::core::metrics::duplication::MAX_DUP_LENGTH,
     );
+    use crate::core::metrics::{DuplicationStrategy, SeqTracker};
+    if let DuplicationStrategy::Sample { percent } = cfg.duplication_strategy {
+        anyhow::ensure!(
+            (1..=100).contains(&percent),
+            "duplication sample percent must be in 1..=100"
+        );
+    }
     if let PhredOffsetConfig::Fixed(offset) = cfg.phred_offset {
         anyhow::ensure!(matches!(offset, 33 | 64), "Phred offset must be 33 or 64");
     }
@@ -157,12 +165,18 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
             .any(|name| name == module.anchor())
     };
     use crate::report::ModuleId;
+    let track_sequences = cfg.mode == Mode::Short
+        && (enabled(ModuleId::Duplication) || enabled(ModuleId::Overrepresented));
+    let ordered_tracker = (track_sequences
+        && cfg.duplication_strategy == DuplicationStrategy::FastQc)
+        .then(|| SeqTracker::for_strategy(cfg.dup_length, DuplicationStrategy::FastQc));
     let agg_cfg = AggConfig {
         mode: cfg.mode,
         kmer_enabled: cfg.kmer_enabled && cfg.mode == Mode::Short && enabled(ModuleId::KmerContent),
         dup_window: cfg.dup_window,
         dup_length: cfg.dup_length,
-        seq_tracking_enabled: enabled(ModuleId::Duplication) || enabled(ModuleId::Overrepresented),
+        duplication_strategy: cfg.duplication_strategy,
+        seq_tracking_enabled: track_sequences && ordered_tracker.is_none(),
         per_tile_enabled: cfg.mode == Mode::Short && enabled(ModuleId::PerTile),
         adapter_enabled: enabled(ModuleId::AdapterContent),
         adapters: cfg.adapters.clone(),
@@ -180,6 +194,7 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
             mode,
             per_tile_enabled,
             chunk_tx,
+            ordered_tracker,
             stats_enabled,
         )
     });
@@ -238,10 +253,21 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
         bail!("{panicked} worker thread(s) panicked; results would be incomplete");
     }
     let meta = producer_result.map_err(|_| anyhow!("FASTQ producer thread panicked"))??;
-    let Some(final_agg) = final_agg else {
+    let Some(mut final_agg) = final_agg else {
         bail!("no FASTQ records found in input");
     };
+    if let Some(tracker) = meta.ordered_tracker {
+        final_agg.seq_tracker = tracker;
+    }
     final_agg.seq_tracker.ensure_complete()?;
+    if track_sequences
+        && matches!(cfg.duplication_strategy, DuplicationStrategy::Sample { .. })
+        && final_agg.seq_tracker.is_empty()
+    {
+        bail!(
+            "duplication sample retained no sequence keys; increase --dup-sample-percent or use --dup-strategy exact"
+        );
+    }
 
     let encoding = if meta.phred_offset == 64 {
         Encoding::Illumina15
@@ -254,7 +280,16 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
     }
     log.stage("engine.total", t_total);
 
-    let dup_window_complete = cfg.dup_window == 0 || final_agg.total_reads <= cfg.dup_window;
+    let dup_window_complete = match cfg.duplication_strategy {
+        DuplicationStrategy::Prefix => {
+            cfg.dup_window == 0 || final_agg.total_reads <= cfg.dup_window
+        }
+        DuplicationStrategy::Sample { percent } => percent == 100,
+        DuplicationStrategy::FastQc => {
+            final_agg.seq_tracker.retained_reads() == final_agg.total_reads
+        }
+        DuplicationStrategy::Exact => true,
+    };
 
     let ctx = FinalizeContext {
         encoding,
@@ -269,7 +304,7 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
         mode: cfg.mode,
         nogroup: cfg.nogroup,
         kmer_enabled,
-        dup_window_reads: final_agg.seq_tracker.observed_reads(),
+        dup_window_reads: final_agg.seq_tracker.retained_reads(),
         dup_window_complete,
         ignored_modules: cfg.ignored_modules.clone(),
     };
@@ -284,6 +319,7 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
 struct ProducerMeta {
     producer: ProducerStats,
     phred_offset: u8,
+    ordered_tracker: Option<crate::core::metrics::SeqTracker>,
     encoding_ambiguous: bool,
 }
 
@@ -304,6 +340,7 @@ fn run_producer(
     mode: Mode,
     per_tile_enabled: bool,
     chunk_tx: channel::Sender<PackedChunk>,
+    mut ordered_tracker: Option<crate::core::metrics::SeqTracker>,
     stats_enabled: bool,
 ) -> Result<ProducerMeta> {
     let t_producer = stats_enabled.then(Instant::now);
@@ -349,6 +386,9 @@ fn run_producer(
             );
         }
 
+        if let Some(tracker) = &mut ordered_tracker {
+            tracker.add(seq, read_index);
+        }
         // The initial prefix chooses a decoder. Later bytes can still disprove it.
         let minimum = if offset_decided { phred_offset } else { 33 };
         let (mut low, mut high) = (u8::MAX, 0u8);
@@ -433,6 +473,7 @@ fn run_producer(
     Ok(ProducerMeta {
         producer: stats,
         phred_offset,
+        ordered_tracker,
         encoding_ambiguous: fixed_offset.is_none() && detect.min_q >= 64,
     })
 }
@@ -652,6 +693,7 @@ mod tests {
                 mode,
                 mode == Mode::Short,
                 tx,
+                None,
                 false,
             );
             assert!(result.is_err());

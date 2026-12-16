@@ -4,3 +4,22 @@ The duplication and overrepresentation modules use the first 50 bases of
 each read as the sequence key by default. Set `--dup-length` to choose a
 different comparison length from 1 through 1024. Reads shorter than the
 comparison length contribute their full sequence.
+
+## Duplication strategies
+
+`--dup-strategy prefix` counts sequence keys in the first `--dup-window`
+reads. `--dup-strategy exact` counts keys throughout the file. Both fail if
+the distinct key budget is exceeded.
+
+`--dup-strategy fastqc` tracks the first 100,000 distinct keys and continues
+counting them in the rest of the file. Its duplication estimate corrects for
+unobserved keys using the FastQC 0.12.1 model. Overrepresentation uses the
+total number of reads as its denominator.
+
+`--dup-strategy sample` retains all occurrences of each sampled sequence key
+across the file. The default inclusion rate is 10%, adjustable with
+`--dup-sample-percent`. This deterministic sample estimates the deduplicated
+fraction as the ratio of distinct retained keys to retained reads. This ratio
+can be noisy for small samples and libraries dominated by a few sequence
+keys. Overrepresentation percentages use the full input count and report
+only the sampled keys.

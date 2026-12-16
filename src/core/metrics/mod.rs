@@ -24,7 +24,8 @@ pub mod per_tile_qual;
 pub use adapter_content::{Adapter, AdapterRow, AdapterSet, MAX_ADAPTERS};
 pub use basic::BasicStats;
 pub use duplication::{
-    DEFAULT_DUP_WINDOW, DuplicationRow, DuplicationSummary, OverrepRow, SeqTracker,
+    DEFAULT_DUP_WINDOW, DuplicationRow, DuplicationStrategy, DuplicationSummary, OverrepRow,
+    SeqTracker,
 };
 pub use kmer_content::KmerRow;
 pub use length_dist::{LengthDistRow, LongLengthSummary};
@@ -83,6 +84,7 @@ pub struct AggConfig {
     /// Reads fed to the duplication estimator; 0 means "every read".
     pub dup_window: u64,
     pub dup_length: u16,
+    pub duplication_strategy: DuplicationStrategy,
     pub seq_tracking_enabled: bool,
     pub adapter_enabled: bool,
     /// Collect per-tile quality when read headers carry tile numbers.
@@ -98,6 +100,7 @@ impl AggConfig {
             kmer_enabled: false,
             dup_window: DEFAULT_DUP_WINDOW,
             dup_length: duplication::DUP_TRUNCATE_TO as u16,
+            duplication_strategy: DuplicationStrategy::Prefix,
             seq_tracking_enabled: true,
             adapter_enabled: true,
             per_tile_enabled: mode == Mode::Short,
@@ -169,7 +172,7 @@ impl Agg {
         };
         let adapter_reads_any = vec![0u64; stride];
 
-        let seq_tracker = SeqTracker::for_length(cfg.dup_length);
+        let seq_tracker = SeqTracker::for_strategy(cfg.dup_length, cfg.duplication_strategy);
         Self {
             cfg,
             total_reads: 0,
@@ -393,7 +396,9 @@ impl Agg {
 
     #[inline]
     fn in_dup_window(&self, read_index: u64) -> bool {
-        self.cfg.dup_window == 0 || read_index < self.cfg.dup_window
+        self.cfg.duplication_strategy != DuplicationStrategy::Prefix
+            || self.cfg.dup_window == 0
+            || read_index < self.cfg.dup_window
     }
 
     pub fn merge(&mut self, other: &Agg) {
@@ -883,7 +888,11 @@ impl Agg {
         let summary = self.seq_tracker.duplication_levels();
         let dup_status = duplication::duplication_status(summary.total_deduplicated_percent);
 
-        let window_reads = summary.observed_reads.max(1);
+        let window_reads = match summary.strategy {
+            DuplicationStrategy::FastQc | DuplicationStrategy::Sample { .. } => self.total_reads,
+            _ => summary.observed_reads,
+        }
+        .max(1);
         let mut overrep = Vec::new();
         for (seq, count, _first) in self.seq_tracker.entries() {
             if u128::from(count) * 1_000 >= u128::from(window_reads) {

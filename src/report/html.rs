@@ -613,7 +613,7 @@ fn length_dist(out: &mut String, metrics: &FinalMetrics) -> Result<()> {
 fn duplication(out: &mut String, metrics: &FinalMetrics, ctx: &FinalizeContext) -> Result<()> {
     module_desc(
         out,
-        "Duplication levels counted exactly over a window of reads. High duplication usually means PCR over-amplification or low library complexity.",
+        "Duplication levels reflect repeated sequence keys. Library complexity, biology, and amplification can all affect this metric.",
     )?;
     if let Some(ref s) = metrics.duplication_summary {
         writeln!(
@@ -621,15 +621,7 @@ fn duplication(out: &mut String, metrics: &FinalMetrics, ctx: &FinalizeContext) 
             "<p class=\"desc\"><b>Total deduplicated percentage:</b> {:.2}%</p>",
             s.total_deduplicated_percent
         )?;
-        if !ctx.dup_window_complete {
-            note(
-                out,
-                &format!(
-                    "Estimated from the first {} reads of the file.",
-                    fmt_int(ctx.dup_window_reads)
-                ),
-            )?;
-        }
+        duplication_scope(out, s.strategy, ctx)?;
     }
 
     let labels: Vec<String> = metrics
@@ -678,19 +670,38 @@ fn duplication(out: &mut String, metrics: &FinalMetrics, ctx: &FinalizeContext) 
     })
 }
 
+fn duplication_scope(
+    out: &mut String,
+    strategy: crate::core::metrics::DuplicationStrategy,
+    ctx: &FinalizeContext,
+) -> Result<()> {
+    use crate::core::metrics::DuplicationStrategy::*;
+    let scope = match strategy {
+        Prefix if !ctx.dup_window_complete => format!(
+            "Estimated from the first {} reads of the file.",
+            fmt_int(ctx.dup_window_reads)
+        ),
+        FastQc if !ctx.dup_window_complete => format!(
+            "FastQC model with observations of {} reads whose keys appeared before the distinct sequence limit.",
+            fmt_int(ctx.dup_window_reads)
+        ),
+        Sample { percent } if percent < 100 => format!(
+            "Estimated from a deterministic {}% sample of distinct sequence keys ({} reads retained).",
+            percent,
+            fmt_int(ctx.dup_window_reads)
+        ),
+        _ => "Sequence keys counted across the entire file.".to_string(),
+    };
+    note(out, &scope)
+}
+
 fn overrep(out: &mut String, metrics: &FinalMetrics, ctx: &FinalizeContext) -> Result<()> {
     module_desc(
         out,
         "Sequences occurring far more often than expected. Common sources are adapters, primers and contamination.",
     )?;
-    if !ctx.dup_window_complete {
-        note(
-            out,
-            &format!(
-                "Counted over the first {} reads of the file.",
-                fmt_int(ctx.dup_window_reads)
-            ),
-        )?;
+    if let Some(summary) = &metrics.duplication_summary {
+        duplication_scope(out, summary.strategy, ctx)?;
     }
     if metrics.overrepresented.is_empty() {
         writeln!(

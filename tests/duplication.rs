@@ -153,3 +153,53 @@ fn cli_uses_the_configured_comparison_length() {
         }
     }
 }
+
+#[test]
+fn cli_duplication_strategies_count_late_occurrences() {
+    use std::process::Command;
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("reads.fastq");
+    let records = "@a\nACGT\n+\n5555\n@b\nTCCA\n+\n5555\n@c\nACGT\n+\n5555\n@d\nACGT\n+\n5555\n";
+    std::fs::write(&input, records).unwrap();
+    for (strategy, dedup, retained) in [
+        ("prefix", "100.0000", 2),
+        ("exact", "50.0000", 4),
+        ("sample", "50.0000", 4),
+        ("fastqc", "50.0000", 4),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kira-qc"))
+            .arg(&input)
+            .args([
+                "--quiet",
+                "--no-zip",
+                "--json",
+                "-t",
+                "2",
+                "--dup-window",
+                "2",
+            ])
+            .args(["--dup-strategy", strategy, "--dup-sample-percent", "100"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report = root.path().join("reads_fastqc");
+        let data = std::fs::read_to_string(report.join("fastqc_data.txt")).unwrap();
+        let json = std::fs::read_to_string(report.join("kira_qc.json")).unwrap();
+        assert!(
+            data.contains(&format!("#Total Deduplicated Percentage\t{dedup}\n")),
+            "{strategy}"
+        );
+        assert!(
+            json.contains(&format!("\"reads_analysed\": {retained},")),
+            "{strategy}"
+        );
+        assert!(
+            json.contains(&format!("\"strategy\": \"{strategy}\"")),
+            "{strategy}"
+        );
+    }
+}
