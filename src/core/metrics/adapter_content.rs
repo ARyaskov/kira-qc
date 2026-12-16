@@ -173,12 +173,20 @@ impl AdapterSet {
         &self.adapters
     }
 
+    pub(super) fn longest_probe(&self) -> usize {
+        self.adapters
+            .iter()
+            .map(|adapter| adapter.probe.len())
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.adapters.iter().map(|a| a.name.clone()).collect()
     }
 
     /// First match position of each adapter, or `None`.
-    fn first_matches(&self, seq: &[u8], out: &mut [Option<usize>]) {
+    pub(super) fn first_matches(&self, seq: &[u8], out: &mut [Option<usize>]) {
         let mut remaining = self.adapters.len();
         for mat in self.ac.find_overlapping_iter(seq) {
             let idx = self.pattern_to_adapter[mat.pattern().as_usize()];
@@ -218,6 +226,7 @@ impl AdapterSet {
     }
 
     /// Record only the boundaries of each contaminated interval.
+    #[cfg(test)]
     pub(super) fn scan_ranges(&self, seq: &[u8], deltas: &mut [i64], stride: usize) {
         let mut first_start = [None; MAX_ADAPTERS];
         let starts = &mut first_start[..self.adapters.len()];

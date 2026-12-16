@@ -369,37 +369,36 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
     }
 
     if modules.contains(&ModuleId::AdapterContent) {
-        // Adapter content: one object per position group, adapters keyed by name.
-        indent(&mut o, 1);
-        o.push_str("\"adapter_content\": [\n");
-        for (i, row) in metrics.adapter_content.iter().enumerate() {
-            indent(&mut o, 2);
-            o.push_str("{\n");
-            kv_str(&mut o, 3, "position", &row.group.label(), true);
-            indent(&mut o, 3);
-            o.push_str("\"adapters\": {");
-            for (j, name) in metrics.adapter_names.iter().enumerate() {
-                if j > 0 {
+        write_adapter_rows(
+            &mut o,
+            "adapter_content",
+            &metrics.adapter_content,
+            &metrics.adapter_names,
+        );
+        if ctx.mode == Mode::Short {
+            write_adapter_rows(
+                &mut o,
+                "fastqc_adapter_content",
+                &metrics.fastqc_adapter_content,
+                &metrics.adapter_names,
+            );
+            kv_str(
+                &mut o,
+                1,
+                "fastqc_adapter_status",
+                metrics.fastqc_adapter_status.as_str_lower(),
+                true,
+            );
+            indent(&mut o, 1);
+            o.push_str("\"adapter_position_coverage\": [");
+            for (i, coverage) in metrics.adapter_position_coverage.iter().enumerate() {
+                if i > 0 {
                     o.push_str(", ");
                 }
-                let _ = write!(
-                    o,
-                    "{}: {}",
-                    quote(name),
-                    num(row.values.get(j).copied().unwrap_or(0.0))
-                );
+                let _ = write!(o, "{coverage}");
             }
-            o.push_str("}\n");
-            indent(&mut o, 2);
-            o.push('}');
-            o.push_str(if i + 1 < metrics.adapter_content.len() {
-                ",\n"
-            } else {
-                "\n"
-            });
+            o.push_str("],\n");
         }
-        indent(&mut o, 1);
-        o.push_str("],\n");
     }
 
     if modules.contains(&ModuleId::KmerContent) {
@@ -416,6 +415,26 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
     o.truncate(o.len() - 2);
     o.push_str("\n}\n");
     o
+}
+
+fn write_adapter_rows(
+    out: &mut String,
+    key: &str,
+    rows: &[crate::core::metrics::AdapterRow],
+    names: &[String],
+) {
+    array_of_objects(out, 1, key, rows, |o, row| {
+        kv_str(o, 3, "position", &row.group.label(), true);
+        indent(o, 3);
+        o.push_str("\"adapters\": {");
+        for (i, (name, value)) in names.iter().zip(&row.values).enumerate() {
+            if i > 0 {
+                o.push_str(", ");
+            }
+            let _ = write!(o, "{}: {}", quote(name), num(*value));
+        }
+        o.push_str("}\n");
+    });
 }
 
 fn indent(o: &mut String, level: usize) {

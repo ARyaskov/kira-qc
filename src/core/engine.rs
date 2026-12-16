@@ -81,6 +81,7 @@ struct PackedChunk {
     tiles: Vec<u32>,
     /// Global index of the first read in this chunk.
     first_read_index: u64,
+    longest_prior_read: usize,
     /// Determined once from the first chunk and carried along, so workers never
     /// need to synchronise and the input is never read twice.
     phred_offset: u8,
@@ -93,6 +94,7 @@ impl PackedChunk {
             offsets: Vec::with_capacity(TARGET_CHUNK_BYTES / 256),
             tiles: Vec::new(),
             first_read_index,
+            longest_prior_read: 0,
             phred_offset,
         }
     }
@@ -368,6 +370,7 @@ fn run_producer(
     let mut offset_decided = fixed_offset.is_some();
 
     let mut read_index: u64 = 0;
+    let mut longest_read_so_far = 0;
     let mut current = PackedChunk::empty(0, phred_offset);
     let mut pending: Vec<PackedChunk> = Vec::new();
 
@@ -419,6 +422,7 @@ fn run_producer(
         };
 
         let len = seq.len();
+        longest_read_so_far = longest_read_so_far.max(len);
         let seq_start = current.bytes.len() as u32;
         current.bytes.extend_from_slice(seq);
         current.bytes.extend_from_slice(qual);
@@ -438,8 +442,9 @@ fn run_producer(
                 offset_decided = true;
             }
             let next_index = read_index;
-            let mut chunk =
-                std::mem::replace(&mut current, PackedChunk::empty(next_index, phred_offset));
+            let mut next = PackedChunk::empty(next_index, phred_offset);
+            next.longest_prior_read = longest_read_so_far;
+            let mut chunk = std::mem::replace(&mut current, next);
             stats.chunks += 1;
             stats.reads += chunk.offsets.len() as u64;
             stats.bytes += chunk.bytes.len() as u64;
@@ -571,13 +576,21 @@ fn run_worker(
         wstats.bytes += chunk.bytes.len() as u64;
         wstats.reads += chunk.offsets.len() as u64;
         let phred_offset = chunk.phred_offset;
+        let mut longest_read_so_far = chunk.longest_prior_read;
 
         if stats_enabled {
             let mut timing = UpdateTimings::default();
             for (i, off) in chunk.offsets.iter().enumerate() {
                 let view = view_from_offset(&chunk, *off, i);
                 let index = chunk.first_read_index + i as u64;
-                agg.update_read_timed(&view, phred_offset, index, &mut timing);
+                longest_read_so_far = longest_read_so_far.max(view.seq.len());
+                agg.update_read_with_timings(
+                    &view,
+                    phred_offset,
+                    index,
+                    Some(&mut timing),
+                    Some(longest_read_so_far),
+                );
             }
             wstats.kmer += timing.kmer;
             wstats.kmer_updates += timing.kmer_updates;
@@ -585,7 +598,14 @@ fn run_worker(
             for (i, off) in chunk.offsets.iter().enumerate() {
                 let view = view_from_offset(&chunk, *off, i);
                 let index = chunk.first_read_index + i as u64;
-                agg.update_read(&view, phred_offset, index);
+                longest_read_so_far = longest_read_so_far.max(view.seq.len());
+                agg.update_read_with_timings(
+                    &view,
+                    phred_offset,
+                    index,
+                    None,
+                    Some(longest_read_so_far),
+                );
             }
         }
 

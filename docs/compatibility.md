@@ -24,6 +24,18 @@ can be noisy for small samples and libraries dominated by a few sequence
 keys. Overrepresentation percentages use the full input count and report
 only the sampled keys.
 
+## Adapter content
+
+For short reads, `adapter_content` in JSON divides counts at each cycle by
+the number of reads reaching that cycle. The `adapter_position_coverage`
+array records those denominators starting at cycle 1.
+
+The `fastqc_adapter_content` table divides counts by the total number of
+reads and reports adapter start coordinates through the last position that
+can fit the longest probe. Once an adapter is found, it contributes at
+every subsequent reported start coordinate. `fastqc_adapter_status` applies
+the 5% and 10% thresholds to that table.
+
 Explicit sample names override the FastQC Filename field for both files and
 stdin so MultiQC can distinguish identically named inputs. JSON keeps the
 original filename. The FastQC text exchange format always includes Basic

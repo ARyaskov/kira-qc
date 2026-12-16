@@ -142,6 +142,8 @@ pub struct Agg {
     pub reads_n_gt20: u64,
     /// Flat matrix of interval boundaries, with one extra position for closing events.
     adapter_deltas: Vec<i64>,
+    adapter_compat_starts: Vec<u64>,
+    longest_adapter_probe: usize,
     pub adapter_stride: usize,
     pub adapter_reads_any: Vec<u64>,
     pub seq_tracker: SeqTracker,
@@ -178,6 +180,7 @@ impl Agg {
             0
         };
         let adapter_reads_any = vec![0u64; stride];
+        let longest_adapter_probe = cfg.adapters.longest_probe();
         let long_quality_by_length = if cfg.mode == Mode::Long {
             vec![[0; MAX_Q + 1]; LONG_LENGTH_LABELS.len()]
         } else {
@@ -206,6 +209,8 @@ impl Agg {
             reads_n_gt10: 0,
             reads_n_gt20: 0,
             adapter_deltas: Vec::new(),
+            adapter_compat_starts: Vec::new(),
+            longest_adapter_probe,
             adapter_stride: stride,
             adapter_reads_any,
             seq_tracker,
@@ -226,7 +231,7 @@ impl Agg {
     }
 
     pub fn update_read(&mut self, read: &ReadView<'_>, phred_offset: u8, read_index: u64) {
-        self.update_read_with_timings(read, phred_offset, read_index, None);
+        self.update_read_with_timings(read, phred_offset, read_index, None, None);
     }
 
     pub fn update_read_timed(
@@ -236,15 +241,16 @@ impl Agg {
         read_index: u64,
         timing: &mut UpdateTimings,
     ) {
-        self.update_read_with_timings(read, phred_offset, read_index, Some(timing));
+        self.update_read_with_timings(read, phred_offset, read_index, Some(timing), None);
     }
 
-    fn update_read_with_timings(
+    pub(crate) fn update_read_with_timings(
         &mut self,
         read: &ReadView<'_>,
         phred_offset: u8,
         read_index: u64,
         timing: Option<&mut UpdateTimings>,
+        longest_read_so_far: Option<usize>,
     ) {
         let len = read.seq.len();
 
@@ -259,7 +265,14 @@ impl Agg {
         self.total_bases += len as u64;
 
         match self.cfg.mode {
-            Mode::Short => self.update_short(read, len, phred_offset, read_index, timing),
+            Mode::Short => self.update_short(
+                read,
+                len,
+                phred_offset,
+                read_index,
+                timing,
+                longest_read_so_far,
+            ),
             Mode::Long => self.update_long(read, len, phred_offset),
         }
     }
@@ -273,6 +286,7 @@ impl Agg {
         phred_offset: u8,
         read_index: u64,
         timing: Option<&mut UpdateTimings>,
+        longest_read_so_far: Option<usize>,
     ) {
         if self.per_pos_qual.len() < len {
             self.per_pos_qual.resize(len, [0u64; MAX_Q + 1]);
@@ -336,9 +350,26 @@ impl Agg {
             if self.adapter_deltas.len() < cells {
                 self.adapter_deltas.resize(cells, 0);
             }
-            self.cfg
-                .adapters
-                .scan_ranges(read.seq, &mut self.adapter_deltas, stride);
+            let max_len =
+                longest_read_so_far.unwrap_or_else(|| self.adapter_deltas.len() / stride - 1);
+            let fastqc_limit = (max_len > self.longest_adapter_probe)
+                .then(|| max_len - self.longest_adapter_probe);
+            let mut starts = [None; MAX_ADAPTERS];
+            let starts = &mut starts[..stride];
+            self.cfg.adapters.first_matches(read.seq, starts);
+            for (adapter, &start) in starts.iter().enumerate() {
+                if let Some(start) = start {
+                    self.adapter_deltas[start * stride + adapter] += 1;
+                    self.adapter_deltas[len * stride + adapter] -= 1;
+                    if fastqc_limit.is_some_and(|last| start <= last) {
+                        let cell = start * stride + adapter;
+                        if self.adapter_compat_starts.len() <= cell {
+                            self.adapter_compat_starts.resize(cell + 1, 0);
+                        }
+                        self.adapter_compat_starts[cell] += 1;
+                    }
+                }
+            }
         }
 
         if self.cfg.seq_tracking_enabled && self.in_dup_window(read_index) {
@@ -477,6 +508,17 @@ impl Agg {
                 }
                 for (t, &s) in self.adapter_deltas.iter_mut().zip(&other.adapter_deltas) {
                     *t += s;
+                }
+                if self.adapter_compat_starts.len() < other.adapter_compat_starts.len() {
+                    self.adapter_compat_starts
+                        .resize(other.adapter_compat_starts.len(), 0);
+                }
+                for (target, other) in self
+                    .adapter_compat_starts
+                    .iter_mut()
+                    .zip(&other.adapter_compat_starts)
+                {
+                    *target += other;
                 }
                 if self.cfg.kmer_enabled && !other.kmer_bins.is_empty() {
                     for b in 0..kmer_content::BINS {
@@ -640,6 +682,8 @@ impl Agg {
             self.build_duplication(ctx);
 
         let (adapter_content, adapter_status) = self.build_adapter_content(ctx, &groups);
+        let (fastqc_adapter_content, fastqc_adapter_status) =
+            self.build_fastqc_adapter_content(ctx, max_len as usize);
 
         let (kmer_rows, kmer_status) = if ctx.mode == Mode::Short && ctx.kmer_enabled {
             kmer_content::build_rows(
@@ -684,6 +728,9 @@ impl Agg {
             overrepresented,
             adapter_content,
             adapter_names: self.cfg.adapters.names(),
+            fastqc_adapter_content,
+            fastqc_adapter_status,
+            adapter_position_coverage: self.reads_reaching(self.adapter_deltas.len().checked_div(self.adapter_stride).unwrap_or_default().saturating_sub(1)),
             per_seq_n,
             long_length,
             long_quality: (ctx.mode == Mode::Long).then(|| self.build_long_quality()),
@@ -1001,6 +1048,46 @@ impl Agg {
         (rows, adapter_content::adapter_status(max_percent))
     }
 
+    fn build_fastqc_adapter_content(
+        &self,
+        ctx: &FinalizeContext,
+        max_len: usize,
+    ) -> (Vec<AdapterRow>, Status) {
+        let stride = self.adapter_stride;
+        if ctx.mode != Mode::Short || stride == 0 || self.total_reads == 0 {
+            return (Vec::new(), Status::Pass);
+        }
+        if max_len <= self.longest_adapter_probe {
+            return (Vec::new(), Status::Fail);
+        }
+        let positions = max_len - self.longest_adapter_probe + 1;
+        let mut running = [0u64; MAX_ADAPTERS];
+        let mut maximum = 0.0_f64;
+        let mut rows = Vec::new();
+        for group in make_base_groups(positions, ctx.nogroup) {
+            let mut sums = [0.0_f64; MAX_ADAPTERS];
+            for position in group.range() {
+                for adapter in 0..stride {
+                    running[adapter] += self
+                        .adapter_compat_starts
+                        .get(position * stride + adapter)
+                        .copied()
+                        .unwrap_or(0);
+                    sums[adapter] += 100.0 * running[adapter] as f64 / self.total_reads as f64;
+                }
+            }
+            let values = sums[..stride]
+                .iter()
+                .map(|sum| sum / group.range().len() as f64)
+                .collect::<Vec<_>>();
+            for &value in &values {
+                maximum = maximum.max(value);
+            }
+            rows.push(AdapterRow { group, values });
+        }
+        (rows, adapter_content::adapter_status(maximum))
+    }
+
     fn build_long_length(&self, sorted: &[(u64, u64)], min: u64, max: u64) -> LongLengthSummary {
         let mut bins = [0u64; LONG_LENGTH_LABELS.len()];
         let mut lower = None;
@@ -1115,6 +1202,10 @@ pub struct FinalMetrics {
     pub overrepresented: Vec<OverrepRow>,
     pub adapter_content: Vec<AdapterRow>,
     pub adapter_names: Vec<String>,
+    pub fastqc_adapter_content: Vec<AdapterRow>,
+    pub fastqc_adapter_status: Status,
+    /// Number of reads reaching each position, indexed from zero.
+    pub adapter_position_coverage: Vec<u64>,
     pub per_seq_n: Vec<PerSeqNRow>,
     pub long_length: Option<LongLengthSummary>,
     pub long_quality: Option<LongQualitySummary>,

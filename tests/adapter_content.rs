@@ -105,3 +105,37 @@ fn status_thresholds_match_fastqc() {
     assert_eq!(adapter_status(7.0), Status::Warn);
     assert_eq!(adapter_status(15.0), Status::Fail);
 }
+
+#[test]
+fn variable_length_adapter_rates_report_both_denominators() {
+    use std::process::Command;
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("reads.fastq");
+    let adapters = root.path().join("adapters.txt");
+    std::fs::write(&adapters, "Probe\tCAAG\n").unwrap();
+    let mut reads = "@short\nCTGC\n+\n5555\n".repeat(99);
+    reads.push_str("@long\nCTGCTCAAGA\n+\n5555555555\n");
+    std::fs::write(&input, reads).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kira-qc"))
+        .arg(&input)
+        .args(["--json", "--quiet", "--no-zip", "-t", "2", "--adapters"])
+        .arg(adapters)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = root.path().join("reads_fastqc");
+    let json = std::fs::read_to_string(report.join("kira_qc.json")).unwrap();
+    let (covered, library) = json.split_once("\"fastqc_adapter_content\":").unwrap();
+    assert!(covered.contains("\"Probe\": 100"));
+    assert!(library.contains("\"Probe\": 1"));
+    assert!(library.contains("\"fastqc_adapter_status\": \"pass\""));
+    assert!(
+        library.contains("\"adapter_position_coverage\": [100, 100, 100, 100, 1, 1, 1, 1, 1, 1]")
+    );
+    let summary = std::fs::read_to_string(report.join("summary.txt")).unwrap();
+    assert!(summary.contains("FAIL\tAdapter Content\treads.fastq"));
+}
