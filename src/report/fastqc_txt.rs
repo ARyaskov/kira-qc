@@ -112,7 +112,7 @@ fn write_per_tile(w: &mut dyn Write, metrics: &FinalMetrics) -> Result<()> {
         writeln!(
             w,
             "{}\t{}\t{:.5}",
-            row.tile,
+            row.tile_label(),
             row.group.label(),
             row.mean_deviation
         )?;

@@ -375,7 +375,7 @@ fn per_tile(out: &mut String, metrics: &FinalMetrics) -> Result<()> {
             writeln!(
                 o,
                 "<tr><td>{}</td><td>{}</td><td>{:.3}</td></tr>",
-                r.tile,
+                r.tile_label(),
                 esc(&r.group.label()),
                 r.mean_deviation
             )?;

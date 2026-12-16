@@ -29,7 +29,7 @@ impl TileAcc {
 
 #[derive(Clone, Debug, Default)]
 pub struct PerTileQual {
-    tiles: FxHashMap<u32, TileAcc>,
+    tiles: FxHashMap<u64, TileAcc>,
     /// Set when the tile budget was exceeded; the module is then not reported.
     overflowed: bool,
     /// Set once any read carried a parseable tile.
@@ -40,7 +40,17 @@ pub struct PerTileQual {
 pub struct PerTileRow {
     pub tile: u32,
     pub group: BaseGroup,
+    pub lane_group: Option<u32>,
     pub mean_deviation: f64,
+}
+
+impl PerTileRow {
+    pub fn tile_label(&self) -> String {
+        match self.lane_group {
+            Some(lane) => format!("{}:{}", lane + 1, self.tile),
+            None => self.tile.to_string(),
+        }
+    }
 }
 
 impl PerTileQual {
@@ -62,6 +72,10 @@ impl PerTileQual {
 
     /// Accumulate one read's qualities under its tile.
     pub fn add(&mut self, tile: u32, qual: &[u8], phred_offset: u8) {
+        self.add_key(u64::from(tile), qual, phred_offset);
+    }
+
+    pub(crate) fn add_key(&mut self, tile: u64, qual: &[u8], phred_offset: u8) {
         if self.overflowed || qual.is_empty() {
             return;
         }
@@ -77,6 +91,11 @@ impl PerTileQual {
             acc.sum[i] += q.saturating_sub(phred_offset) as u64;
             acc.count[i] += 1;
         }
+    }
+
+    pub(crate) fn mark_overflowed(&mut self) {
+        self.overflowed = true;
+        self.tiles.clear();
     }
 
     pub fn merge(&mut self, other: &PerTileQual) {
@@ -118,11 +137,35 @@ impl PerTileQual {
             return (Vec::new(), Status::Pass);
         }
 
-        let mut tile_ids: Vec<u32> = self.tiles.keys().copied().collect();
+        let mut tile_ids: Vec<u64> = self.tiles.keys().copied().collect();
         tile_ids.sort_unstable();
+        let mut lanes = tile_ids.chunk_by(|a, b| a >> 32 == b >> 32);
+        let first_lane = lanes.next().unwrap();
         if !zero_fill {
-            return self.covered_rows(groups, &tile_ids);
+            let multiple_lanes = first_lane.len() != tile_ids.len();
+            let (mut rows, mut status) = self.covered_rows(groups, first_lane, multiple_lanes);
+            for lane in lanes {
+                let (lane_rows, lane_status) = self.covered_rows(groups, lane, true);
+                rows.extend(lane_rows);
+                status.escalate(lane_status);
+            }
+            return (rows, status);
         }
+        if first_lane.len() != tile_ids.len() {
+            let mut collapsed = Self::new();
+            collapsed.saw_tile = true;
+            for (tile, acc) in &self.tiles {
+                let numeric = u64::from(*tile as u32);
+                let dst = collapsed.tiles.entry(numeric).or_default();
+                dst.ensure(acc.sum.len());
+                for i in 0..acc.sum.len() {
+                    dst.sum[i] += acc.sum[i];
+                    dst.count[i] += acc.count[i];
+                }
+            }
+            return collapsed.rows_with_missing_policy(groups, true);
+        }
+
         let mut rows = Vec::new();
         let mut status = Status::Pass;
         let mut group_means = vec![0.0; groups.len()];
@@ -145,8 +188,9 @@ impl PerTileQual {
                 };
                 group_means[i] += mean;
                 rows.push(PerTileRow {
-                    tile,
+                    tile: tile as u32,
                     group,
+                    lane_group: None,
                     mean_deviation: mean,
                 });
             }
@@ -163,7 +207,12 @@ impl PerTileQual {
         (rows, status)
     }
 
-    fn covered_rows(&self, groups: &[BaseGroup], tile_ids: &[u32]) -> (Vec<PerTileRow>, Status) {
+    fn covered_rows(
+        &self,
+        groups: &[BaseGroup],
+        tile_ids: &[u64],
+        multiple_lanes: bool,
+    ) -> (Vec<PerTileRow>, Status) {
         let width = tile_ids
             .iter()
             .map(|id| self.tiles[id].sum.len())
@@ -206,8 +255,9 @@ impl PerTileQual {
                     status.escalate(Status::Warn);
                 }
                 rows.push(PerTileRow {
-                    tile,
+                    tile: tile as u32,
                     group,
+                    lane_group: multiple_lanes.then_some((tile >> 32) as u32),
                     mean_deviation,
                 });
             }
@@ -222,6 +272,10 @@ impl PerTileQual {
 /// Older Casava: `@instrument:lane:tile:x:y#index/1` (tile is field 2).
 /// Anything else (ONT, PacBio, SRA-renamed reads) has no tile.
 pub fn parse_tile(header: &[u8]) -> Option<u32> {
+    parse_tile_key(header).map(|(_, number)| number)
+}
+
+pub(crate) fn parse_tile_key(header: &[u8]) -> Option<(&[u8], u32)> {
     // Stop at the first whitespace: the description after it may contain colons.
     let end = header
         .iter()
@@ -230,19 +284,28 @@ pub fn parse_tile(header: &[u8]) -> Option<u32> {
     let name = &header[..end];
     let name = name.strip_prefix(b"@").unwrap_or(name);
 
+    let mut separators = name
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &b)| (b == b':').then_some(i));
+    let legacy_end = separators.nth(1)?;
+    let modern_end = separators.nth(1)?;
     let mut fields = name.split(|&b| b == b':');
     let legacy_tile = fields.nth(2)?;
     let modern_tile = fields.nth(1)?;
-    let field = match (fields.next(), fields.next()) {
-        (None, None) => legacy_tile,
-        (Some(_), Some(_)) => modern_tile,
+    let (namespace, field) = match (fields.next(), fields.next()) {
+        (None, None) => (&name[..legacy_end], legacy_tile),
+        (Some(_), Some(_)) => (&name[..modern_end], modern_tile),
         _ => return None,
     };
 
     if field.is_empty() || !field.iter().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    std::str::from_utf8(field).ok()?.parse::<u32>().ok()
+    Some((
+        namespace,
+        std::str::from_utf8(field).ok()?.parse::<u32>().ok()?,
+    ))
 }
 
 #[cfg(test)]

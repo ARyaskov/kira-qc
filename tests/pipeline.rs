@@ -43,6 +43,7 @@ fn config(path: &Path, threads: usize, mode: Mode) -> RunConfig {
         input: Input::Path(path.to_path_buf()),
         sample_name: "sample".to_string(),
         threads,
+        memory_limit_mib: 2048,
         phred_offset: PhredOffsetConfig::Auto,
         mode,
         kmer_enabled: false,
@@ -820,4 +821,27 @@ fn ignored_expensive_modules_skip_collection_and_keep_other_metrics() {
         render(&baseline.agg, &ctx),
         render(&result.agg, &result.ctx)
     );
+}
+
+#[test]
+fn memory_budget_rejects_oversized_short_read_before_histogram_allocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("budget.fq");
+    std::fs::write(
+        &path,
+        format!("@read\n{}\n+\n{}\n", "A".repeat(50_000), "!".repeat(50_000)),
+    )
+    .unwrap();
+    let mut cfg = config(&path, 2, Mode::Short);
+    cfg.memory_limit_mib = 128;
+    assert!(
+        run(cfg)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("--memory-limit")
+    );
+    let mut cfg = config(&path, 2, Mode::Long);
+    cfg.memory_limit_mib = 128;
+    assert_eq!(run(cfg).unwrap().agg.total_reads, 1);
 }

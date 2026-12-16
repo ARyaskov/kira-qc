@@ -1,5 +1,5 @@
 use crate::core::fastq::ReadView;
-use crate::core::metrics::per_tile_qual::parse_tile;
+use crate::core::metrics::per_tile_qual::{MAX_TILES, parse_tile_key};
 use crate::core::metrics::{AdapterSet, Agg, AggConfig, ContaminantList, UpdateTimings};
 use crate::core::model::{Encoding, FinalizeContext, Mode};
 use crate::core::stats::{StatsLog, fmt_dur};
@@ -26,7 +26,8 @@ const TARGET_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 const CHANNEL_SLACK: usize = 4;
 
 /// Sentinel for "this read had no parseable tile".
-const NO_TILE: u32 = u32::MAX;
+const NO_TILE: u64 = u64::MAX;
+const TILE_LIMIT_EXCEEDED: u64 = u64::MAX - 1;
 
 #[derive(Clone, Copy, Debug)]
 pub enum PhredOffsetConfig {
@@ -57,6 +58,7 @@ pub struct RunConfig {
     pub input: Input,
     pub sample_name: String,
     pub threads: usize,
+    pub memory_limit_mib: u64,
     pub phred_offset: PhredOffsetConfig,
     pub mode: Mode,
     pub kmer_enabled: bool,
@@ -79,7 +81,7 @@ pub struct RunOutput {
 struct PackedChunk {
     bytes: Vec<u8>,
     offsets: Vec<RecordOffset>,
-    tiles: Vec<u32>,
+    tiles: Vec<u64>,
     /// Global index of the first read in this chunk.
     first_read_index: u64,
     longest_prior_read: usize,
@@ -179,7 +181,7 @@ pub fn run_with_long_profile(
 
     let threads = cfg.threads.max(1);
     let (chunk_tx, chunk_rx) = channel::bounded::<PackedChunk>(CHANNEL_SLACK);
-    let (result_tx, result_rx) = channel::bounded::<(Agg, WorkerStats)>(threads);
+
     let enabled = |module: crate::report::ModuleId| {
         !cfg.ignored_modules
             .iter()
@@ -207,14 +209,15 @@ pub fn run_with_long_profile(
     let producer_input = cfg.input.clone();
     let phred_cfg = cfg.phred_offset;
     let mode = cfg.mode;
-    let per_tile_enabled = agg_cfg.per_tile_enabled;
+    let budget = MemoryBudget::new(&cfg, &agg_cfg, track_sequences)?;
+    let (result_tx, result_rx) = channel::bounded::<(Agg, WorkerStats)>(threads);
     let stats_enabled = log.enabled();
     let producer = thread::spawn(move || {
         run_producer(
             producer_input,
             phred_cfg,
             mode,
-            per_tile_enabled,
+            budget,
             chunk_tx,
             ordered_tracker,
             stats_enabled,
@@ -357,11 +360,115 @@ fn open_reader(input: &Input) -> Result<FastqReader> {
     }
 }
 
+const MAX_CHUNK_RECORDS: usize = 65_536;
+const MIB: u64 = 1024 * 1024;
+
+#[derive(Default)]
+struct MemoryBudget {
+    limit: u64,
+    fixed: u64,
+    workers: u64,
+    per_cycle: u64,
+    key_bytes: u64,
+    key_limit: u64,
+    max_len: u64,
+    tiles_enabled: bool,
+    tile_widths: rustc_hash::FxHashMap<u64, u64>,
+    tile_cycles: u64,
+}
+
+impl MemoryBudget {
+    fn new(run: &RunConfig, cfg: &AggConfig, track: bool) -> Result<Self> {
+        use crate::core::metrics::DuplicationStrategy;
+        let workers = run.threads.max(1) as u64;
+        let fixed = (workers.saturating_add(CHANNEL_SLACK as u64 + 9))
+            .saturating_mul(5 * MIB)
+            .saturating_add(workers.saturating_mul(if cfg.kmer_enabled { 3 * MIB } else { MIB }));
+        let limit = run
+            .memory_limit_mib
+            .checked_mul(MIB)
+            .context("memory limit too large")?;
+        anyhow::ensure!(
+            fixed < limit,
+            "--memory-limit is too small for {workers} workers and queued chunks (estimated minimum {} MiB)",
+            fixed.div_ceil(MIB)
+        );
+        let per_cycle = if cfg.mode == Mode::Long {
+            0
+        } else {
+            let adapters = if cfg.adapter_enabled {
+                cfg.adapters.len() as u64
+            } else {
+                0
+            };
+            (workers + 1).saturating_mul(2 * (752 + 40 + 16 * adapters))
+        };
+        let key_limit = match cfg.duplication_strategy {
+            DuplicationStrategy::FastQc => 100_000,
+            DuplicationStrategy::Prefix if cfg.dup_window != 0 => cfg.dup_window,
+            _ => u64::MAX,
+        };
+        Ok(Self {
+            limit,
+            fixed,
+            workers,
+            per_cycle,
+            key_limit,
+            tiles_enabled: cfg.per_tile_enabled,
+            key_bytes: if track {
+                2 * (96 + u64::from(cfg.dup_length).max(75))
+            } else {
+                0
+            },
+            ..Self::default()
+        })
+    }
+
+    fn observe(&mut self, length: usize, tile: u64, read: u64) -> Result<()> {
+        anyhow::ensure!(
+            length <= (u32::MAX as usize - TARGET_CHUNK_BYTES) / 2,
+            "read {read} exceeds packed record capacity"
+        );
+        self.max_len = self.max_len.max(length as u64);
+        if tile < TILE_LIMIT_EXCEEDED && self.tile_widths.len() <= MAX_TILES {
+            let width = self.tile_widths.entry(tile).or_default();
+            self.tile_cycles += (length as u64).saturating_sub(*width);
+            *width = (*width).max(length as u64);
+        }
+        let estimate = self
+            .fixed
+            .saturating_add(self.max_len.saturating_mul(self.per_cycle))
+            .saturating_add(
+                self.max_len
+                    .saturating_mul(self.workers.saturating_add(13))
+                    .saturating_mul(4),
+            )
+            .saturating_add(
+                self.tile_cycles
+                    .saturating_mul(32)
+                    .saturating_mul(self.workers + 1),
+            )
+            .saturating_add(self.key_bytes.saturating_mul(read.min(self.key_limit)))
+            .saturating_add(
+                read.min(self.max_len + 1)
+                    .saturating_mul(64)
+                    .saturating_mul(self.workers + 1),
+            );
+        anyhow::ensure!(
+            estimate <= self.limit,
+            "estimated memory {} MiB exceeds --memory-limit {} MiB at read {read}. Reduce workers or the duplication window, increase the budget, or use long mode for long reads",
+            estimate.div_ceil(MIB),
+            self.limit / MIB
+        );
+        Ok(())
+    }
+}
+
 fn run_producer(
     input: Input,
     phred_cfg: PhredOffsetConfig,
     mode: Mode,
-    per_tile_enabled: bool,
+    mut budget: MemoryBudget,
     chunk_tx: channel::Sender<PackedChunk>,
     mut ordered_tracker: Option<crate::core::metrics::SeqTracker>,
     stats_enabled: bool,
@@ -386,6 +493,7 @@ fn run_producer(
     let mut longest_read_so_far = 0;
     let mut current = PackedChunk::empty(0, phred_offset);
     let mut pending: Vec<PackedChunk> = Vec::new();
+    let mut tile_namespaces = rustc_hash::FxHashMap::<Vec<u8>, u32>::default();
 
     loop {
         let t_next = stats_enabled.then(Instant::now);
@@ -410,9 +518,6 @@ fn run_producer(
             );
         }
 
-        if let Some(tracker) = &mut ordered_tracker {
-            tracker.add(seq, read_index);
-        }
         // The initial prefix chooses a decoder. Later bytes can still disprove it.
         let minimum = if offset_decided { phred_offset } else { 33 };
         let (mut low, mut high) = (u8::MAX, 0u8);
@@ -428,11 +533,27 @@ fn run_producer(
         }
         detect.observe_range(low, high);
 
-        let tile = if per_tile_enabled {
-            parse_tile(rec.header()).unwrap_or(NO_TILE)
-        } else {
-            NO_TILE
-        };
+        let mut tile = NO_TILE;
+        if budget.tiles_enabled
+            && let Some((namespace, number)) = parse_tile_key(rec.header())
+        {
+            let namespace = match tile_namespaces.get(namespace).copied() {
+                Some(index) => Some(index),
+                None if tile_namespaces.len() < MAX_TILES && namespace.len() <= 1024 => {
+                    let index = tile_namespaces.len() as u32;
+                    tile_namespaces.insert(namespace.to_vec(), index);
+                    Some(index)
+                }
+                None => None,
+            };
+            tile = namespace.map_or(TILE_LIMIT_EXCEEDED, |group| {
+                (u64::from(group) << 32) | u64::from(number)
+            });
+        }
+        budget.observe(seq.len(), tile, read_index + 1)?;
+        if let Some(tracker) = &mut ordered_tracker {
+            tracker.add(seq, read_index);
+        }
 
         let len = seq.len();
         longest_read_so_far = longest_read_so_far.max(len);
@@ -443,12 +564,15 @@ fn run_producer(
             seq_start,
             len: len as u32,
         });
-        current.tiles.push(tile);
+        if budget.tiles_enabled {
+            current.tiles.push(tile);
+        }
         read_index += 1;
 
-        if current.bytes.len() >= TARGET_CHUNK_BYTES {
+        if current.bytes.len() >= TARGET_CHUNK_BYTES || current.offsets.len() >= MAX_CHUNK_RECORDS {
             if !offset_decided
                 && (detect.is_confident()
+                    || pending.len() >= 7
                     || stats.bytes + current.bytes.len() as u64 >= AUTO_DETECT_BYTES)
             {
                 phred_offset = detect.decide();
@@ -606,7 +730,7 @@ fn run_worker(
         if stats_enabled {
             let mut timing = UpdateTimings::default();
             for (i, off) in chunk.offsets.iter().enumerate() {
-                let view = view_from_offset(&chunk, *off, i);
+                let view = view_from_offset(&chunk, *off);
                 let index = chunk.first_read_index + i as u64;
                 longest_read_so_far = longest_read_so_far.max(view.seq.len());
                 agg.update_read_with_timings(
@@ -616,12 +740,13 @@ fn run_worker(
                     Some(&mut timing),
                     Some(longest_read_so_far),
                 );
+                update_tile(&mut agg, &chunk, i, view.qual);
             }
             wstats.kmer += timing.kmer;
             wstats.kmer_updates += timing.kmer_updates;
         } else {
             for (i, off) in chunk.offsets.iter().enumerate() {
-                let view = view_from_offset(&chunk, *off, i);
+                let view = view_from_offset(&chunk, *off);
                 let index = chunk.first_read_index + i as u64;
                 longest_read_so_far = longest_read_so_far.max(view.seq.len());
                 agg.update_read_with_timings(
@@ -631,6 +756,7 @@ fn run_worker(
                     None,
                     Some(longest_read_so_far),
                 );
+                update_tile(&mut agg, &chunk, i, view.qual);
             }
         }
 
@@ -645,16 +771,25 @@ fn run_worker(
 }
 
 #[inline]
-fn view_from_offset(chunk: &PackedChunk, off: RecordOffset, i: usize) -> ReadView<'_> {
+fn view_from_offset(chunk: &PackedChunk, off: RecordOffset) -> ReadView<'_> {
     let start = off.seq_start as usize;
     let len = off.len as usize;
     let seq = &chunk.bytes[start..start + len];
     let qual = &chunk.bytes[start + len..start + 2 * len];
-    let tile = match chunk.tiles.get(i) {
-        Some(&t) if t != NO_TILE => Some(t),
-        _ => None,
-    };
-    ReadView { seq, qual, tile }
+    ReadView {
+        seq,
+        qual,
+        tile: None,
+    }
+}
+
+#[inline]
+fn update_tile(agg: &mut Agg, chunk: &PackedChunk, index: usize, qual: &[u8]) {
+    match chunk.tiles.get(index).copied().unwrap_or(NO_TILE) {
+        NO_TILE => {}
+        TILE_LIMIT_EXCEEDED => agg.per_tile.mark_overflowed(),
+        key => agg.per_tile.add_key(key, qual, chunk.phred_offset),
+    }
 }
 
 fn accumulate_worker_stats(total: &mut WorkerStats, ws: &WorkerStats) {
@@ -745,7 +880,11 @@ mod tests {
                 Input::Path(input.path().to_owned()),
                 PhredOffsetConfig::Auto,
                 mode,
-                mode == Mode::Short,
+                MemoryBudget {
+                    limit: u64::MAX,
+                    tiles_enabled: mode == Mode::Short,
+                    ..Default::default()
+                },
                 tx,
                 None,
                 false,

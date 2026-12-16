@@ -162,7 +162,11 @@ pub(super) fn svg_tile_heatmap(
         return Ok(());
     }
 
-    let mut tiles: Vec<u32> = metrics.per_tile.iter().map(|r| r.tile).collect();
+    let mut tiles: Vec<_> = metrics
+        .per_tile
+        .iter()
+        .map(|r| (r.lane_group, r.tile))
+        .collect();
     tiles.sort_unstable();
     tiles.dedup();
     let tile_rows: rustc_hash::FxHashMap<_, _> = tiles
@@ -191,7 +195,7 @@ pub(super) fn svg_tile_heatmap(
         .fold(1.0, f64::max);
 
     for r in &metrics.per_tile {
-        let row = tile_rows[&r.tile];
+        let row = tile_rows[&(r.lane_group, r.tile)];
         let col = group_columns[&(r.group.start, r.group.end)];
         let x = f.left + col as f64 * cell_w;
         let y = f.top + row as f64 * cell_h;

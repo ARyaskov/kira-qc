@@ -183,6 +183,7 @@ fn run_one(
         input,
         sample_name: sample_name.clone(),
         threads: args.threads,
+        memory_limit_mib: args.memory_limit_mib,
         phred_offset,
         mode,
         kmer_enabled: args.kmers,

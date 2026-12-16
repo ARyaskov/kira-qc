@@ -124,6 +124,9 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
     if modules.contains(&ModuleId::PerTile) {
         array_of_objects(&mut o, 1, "per_tile_quality", &metrics.per_tile, |o, r| {
             kv_num(o, 3, "tile", r.tile as f64, true);
+            if let Some(group) = r.lane_group {
+                kv_num(o, 3, "lane_group", f64::from(group + 1), true);
+            }
             kv_str(o, 3, "base", &r.group.label(), true);
             kv_num(o, 3, "mean_deviation", r.mean_deviation, false);
         });

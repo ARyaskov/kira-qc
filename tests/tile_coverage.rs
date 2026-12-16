@@ -46,3 +46,33 @@ fn late_tile_headers_and_unequal_cycle_coverage_are_reported() {
     // The uncovered cell stays blank. There are three measured, neutral cells.
     assert_eq!(figure.matches(r##"fill="#ffffff""##).count(), 3);
 }
+
+#[test]
+fn repeated_tile_numbers_remain_separate_across_flowcells_and_lanes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("reads.fastq");
+    std::fs::write(
+        &path,
+        "@MK:1:FLOWA:1:1001:1:1\nA\n+\nI\n@MK:1:FLOWA:2:1001:1:1\nA\n+\n!\n@MK:1:FLOWB:1:1001:1:1\nA\n+\n5\n",
+    ).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kira-qc"))
+        .args(["--quiet", "--phred-offset", "33", "--no-zip"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report =
+        std::fs::read_to_string(directory.path().join("reads_fastqc/fastqc_data.txt")).unwrap();
+    let tile_section = report
+        .split(">>Per tile sequence quality\t")
+        .nth(1)
+        .unwrap();
+    let tile_section = tile_section.split(">>END_MODULE").next().unwrap();
+    for tile in 1..=3 {
+        assert!(tile_section.contains(&format!("\n{tile}:1001\t1\t0.00000\n")));
+    }
+}

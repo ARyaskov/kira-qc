@@ -45,6 +45,10 @@ pub struct RunArgs {
     #[arg(short = 't', long, default_value_t = default_threads(), value_name = "N")]
     pub threads: usize,
 
+    /// Estimated working memory budget in MiB, including workers and queued records.
+    #[arg(long = "memory-limit", default_value_t = 2048, value_name = "MIB")]
+    pub memory_limit_mib: u64,
+
     /// Sample name; only valid with a single input file.
     #[arg(long, value_name = "NAME")]
     pub sample_name: Option<String>,

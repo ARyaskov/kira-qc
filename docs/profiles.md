@@ -7,7 +7,10 @@ observations at the same cycle, then averages the deviations within each
 reported base group. Groups with no observations on a tile are omitted. The
 baseline gives equal weight to each covered tile and includes the current tile.
 A cycle covered by a single tile cannot contribute evidence of a deviation.
-Headers are evaluated through the end of the input.
+Headers are evaluated through the end of the input. Flowcell and lane each
+contribute to the group identity, and each group has an independent baseline.
+When more than one group is present, the tile label uses a one-based group
+index in input order followed by the original tile number.
 
 ## Long reads
 
