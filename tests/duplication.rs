@@ -238,3 +238,74 @@ fn cli_attributes_reverse_complements_with_mismatches_and_ties() {
         )), "{json}");
     }
 }
+
+#[test]
+fn fastqc_profile_uses_two_columns_and_fastqc_bucket_edges() {
+    use std::process::Command;
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("reads.fastq");
+    std::fs::write(
+        &input,
+        "@read\nCTGCAACTGAGTCCCGATCC\n+\n55555555555555555555\n".repeat(50),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kira-qc"))
+        .arg(&input)
+        .args([
+            "--quiet",
+            "--fastqc-compatible",
+            "--json",
+            "--no-zip",
+            "-t",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = root.path().join("reads_fastqc");
+    let data = std::fs::read_to_string(report.join("fastqc_data.txt")).unwrap();
+    assert!(
+        data.contains("#Duplication Level\tPercentage of total\n>10")
+            || data.contains("#Duplication Level\tPercentage of total\n1\t"),
+        "{data}"
+    );
+    assert!(data.contains("\n>10\t100.000000\n"));
+    assert!(data.contains("\n>50\t0.000000\n"));
+    assert!(data.contains("\n>10k+\t0.000000\n"));
+    assert!(!data.contains("Percentage of deduplicated"));
+    let json = std::fs::read_to_string(report.join("kira_qc.json")).unwrap();
+    assert!(json.contains("\"strategy\": \"fastqc\""));
+    assert!(json.contains("\"percent_of_deduplicated\": 100"));
+}
+
+#[test]
+fn exact_overrepresentation_threshold_does_not_emit_a_row() {
+    use std::fmt::Write;
+    use std::process::Command;
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("reads.fastq");
+    let mut reads = String::new();
+    for i in 0..1_000 {
+        let seq = (0..5)
+            .map(|shift| char::from(b"ACGT"[(i >> (2 * shift)) & 3]))
+            .collect::<String>();
+        writeln!(reads, "@read{i}\n{seq}\n+\n55555").unwrap();
+    }
+    std::fs::write(&input, reads).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kira-qc"))
+        .arg(&input)
+        .args(["--quiet", "--fastqc-compatible", "--no-zip", "-t", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = std::fs::read_to_string(root.path().join("reads_fastqc/fastqc_data.txt")).unwrap();
+    assert!(report.contains(">>Overrepresented sequences\tpass\n#Sequence\tCount\tPercentage\tPossible Source\n>>END_MODULE"));
+}

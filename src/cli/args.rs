@@ -61,6 +61,10 @@ pub struct RunArgs {
     #[arg(long, value_enum)]
     pub long_profile: Option<LongProfileArg>,
 
+    /// Use FastQC duplication, adapter, and tabular report conventions in short-read mode.
+    #[arg(long, conflicts_with_all = ["dup_strategy", "dup_window", "dup_sample_percent"])]
+    pub fastqc_compatible: bool,
+
     /// Report every base position separately instead of FastQC base groups.
     #[arg(long, default_value_t = false)]
     pub nogroup: bool,

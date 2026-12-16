@@ -218,31 +218,31 @@ fn write_length_dist(
 }
 
 fn write_duplication(w: &mut dyn Write, metrics: &FinalMetrics) -> Result<()> {
-    let Some(ref summary) = metrics.duplication_summary else {
+    if let Some(summary) = &metrics.duplication_summary {
+        // MultiQC uses this value for its duplicate percentage.
+        writeln!(
+            w,
+            "#Total Deduplicated Percentage\t{:.4}",
+            summary.total_deduplicated_percent
+        )?;
+    }
+    if metrics.fastqc_compatible {
+        writeln!(w, "#Duplication Level\tPercentage of total")?;
+        for row in &metrics.duplication {
+            writeln!(w, "{}\t{:.6}", row.level, row.percent_of_total)?;
+        }
+    } else {
         writeln!(
             w,
             "#Duplication Level\tPercentage of deduplicated\tPercentage of total"
         )?;
-        return Ok(());
-    };
-
-    // MultiQC reads this exact line for the "% Dups" column in General Stats,
-    // and the three-column table below for the duplication plot.
-    writeln!(
-        w,
-        "#Total Deduplicated Percentage\t{:.4}",
-        summary.total_deduplicated_percent
-    )?;
-    writeln!(
-        w,
-        "#Duplication Level\tPercentage of deduplicated\tPercentage of total"
-    )?;
-    for row in &metrics.duplication {
-        writeln!(
-            w,
-            "{}\t{:.6}\t{:.6}",
-            row.level, row.percent_of_deduplicated, row.percent_of_total
-        )?;
+        for row in &metrics.duplication {
+            writeln!(
+                w,
+                "{}\t{:.6}\t{:.6}",
+                row.level, row.percent_of_deduplicated, row.percent_of_total
+            )?;
+        }
     }
     Ok(())
 }
@@ -284,7 +284,12 @@ fn write_adapter_content(
         return Ok(());
     }
 
-    for row in &metrics.adapter_content {
+    let rows = if metrics.fastqc_compatible {
+        &metrics.fastqc_adapter_content
+    } else {
+        &metrics.adapter_content
+    };
+    for row in rows {
         write!(w, "{}", row.group.label())?;
         for v in &row.values {
             write!(w, "\t{:.1}", v)?;

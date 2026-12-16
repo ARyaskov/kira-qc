@@ -46,6 +46,15 @@ mismatches, retaining every tied match. JSON records orientation, overlap,
 mismatches, percent identity, and coverage of the reference separately.
 Attribution is based on the reported sequence key.
 
+## Compatibility profile
+
+Use `--fastqc-compatible` with short reads to select the FastQC duplication
+strategy, library-normalized adapter content, and the two-column FastQC
+0.12.1 duplication table. JSON retains both adapter rate definitions and
+both duplication fractions. K-mer analysis and long-read mode are excluded
+from this profile. The profile targets the supported report modules and
+does not implement every FastQC input format or command-line option.
+
 Explicit sample names override the FastQC Filename field for both files and
 stdin so MultiQC can distinguish identically named inputs. JSON keeps the
 original filename. The FastQC text exchange format always includes Basic

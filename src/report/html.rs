@@ -787,10 +787,18 @@ fn adapter_content(out: &mut String, metrics: &FinalMetrics, ctx: &FinalizeConte
         return Ok(());
     }
 
-    module_desc(
-        out,
-        "Cumulative adapter match rate by position, using 12 bp adapter prefixes as FastQC does. A rising curve toward read ends means adapter read-through.",
-    )?;
+    let (rows, description) = if metrics.fastqc_compatible {
+        (
+            &metrics.fastqc_adapter_content,
+            "Cumulative adapter match rate relative to the entire library at each valid start position.",
+        )
+    } else {
+        (
+            &metrics.adapter_content,
+            "Cumulative adapter match rate among reads reaching each position. A rising curve toward read ends can indicate adapter read-through.",
+        )
+    };
+    module_desc(out, description)?;
     svg_adapter_lines(out, metrics, PLOT_W, PLOT_H)?;
     table(out, "Data", |o| {
         write!(o, "<tr><th>Position</th>")?;
@@ -798,7 +806,7 @@ fn adapter_content(out: &mut String, metrics: &FinalMetrics, ctx: &FinalizeConte
             write!(o, "<th>{}</th>", esc(name))?;
         }
         writeln!(o, "</tr>")?;
-        for r in &metrics.adapter_content {
+        for r in rows {
             write!(o, "<tr><td>{}</td>", esc(&r.group.label()))?;
             for v in &r.values {
                 write!(o, "<td>{:.2}</td>", v)?;

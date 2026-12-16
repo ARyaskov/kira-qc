@@ -63,6 +63,7 @@ pub struct RunConfig {
     pub dup_window: u64,
     pub dup_length: u16,
     pub duplication_strategy: crate::core::metrics::DuplicationStrategy,
+    pub fastqc_compatible: bool,
     pub nogroup: bool,
     pub adapters: Arc<AdapterSet>,
     pub contaminants: Arc<ContaminantList>,
@@ -132,9 +133,20 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
 }
 
 pub fn run_with_long_profile(
-    cfg: RunConfig,
+    mut cfg: RunConfig,
     profile: crate::core::metrics::LongReadProfile,
 ) -> Result<RunOutput> {
+    if cfg.fastqc_compatible {
+        anyhow::ensure!(
+            cfg.mode == Mode::Short,
+            "the FastQC compatibility profile requires short-read mode"
+        );
+        anyhow::ensure!(
+            !cfg.kmer_enabled,
+            "the FastQC compatibility profile requires K-mer analysis to be disabled"
+        );
+        cfg.duplication_strategy = crate::core::metrics::DuplicationStrategy::FastQc;
+    }
     if cfg!(feature = "no-kmer") && cfg.kmer_enabled {
         bail!("K-mer analysis is unavailable in builds with the no-kmer feature");
     }
@@ -185,6 +197,7 @@ pub fn run_with_long_profile(
         dup_window: cfg.dup_window,
         dup_length: cfg.dup_length,
         duplication_strategy: cfg.duplication_strategy,
+        fastqc_compatible: cfg.fastqc_compatible,
         seq_tracking_enabled: track_sequences && ordered_tracker.is_none(),
         per_tile_enabled: cfg.mode == Mode::Short && enabled(ModuleId::PerTile),
         adapter_enabled: enabled(ModuleId::AdapterContent),

@@ -188,6 +188,7 @@ fn run_one(
         kmer_enabled: args.kmers,
         dup_window: args.dup_window,
         dup_length: args.dup_length,
+        fastqc_compatible: args.fastqc_compatible,
         duplication_strategy: match args.dup_strategy {
             DuplicationArg::Prefix => crate::core::metrics::DuplicationStrategy::Prefix,
             DuplicationArg::FastQc => crate::core::metrics::DuplicationStrategy::FastQc,

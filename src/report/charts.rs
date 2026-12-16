@@ -493,9 +493,14 @@ pub(super) fn svg_adapter_lines(
     h: f64,
 ) -> Result<()> {
     let f = open_plot(out, w, h)?;
+    let rows = if metrics.fastqc_compatible {
+        &metrics.fastqc_adapter_content
+    } else {
+        &metrics.adapter_content
+    };
     let n_adapters = metrics.adapter_names.len();
     let mut series: Vec<Vec<f64>> = vec![Vec::new(); n_adapters];
-    for r in &metrics.adapter_content {
+    for r in rows {
         for (i, s) in series.iter_mut().enumerate() {
             s.push(r.values.get(i).copied().unwrap_or(0.0));
         }
@@ -509,18 +514,14 @@ pub(super) fn svg_adapter_lines(
     draw_category_axis(
         out,
         &f,
-        &metrics
-            .adapter_content
-            .iter()
-            .map(|r| r.group.label())
-            .collect::<Vec<_>>(),
+        &rows.iter().map(|r| r.group.label()).collect::<Vec<_>>(),
     )?;
     draw_axis_labels(out, &f, "Position", "%")?;
 
     let colors = [
         "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
     ];
-    let n = metrics.adapter_content.len().max(1);
+    let n = rows.len().max(1);
     let step = f.plot_w / n as f64;
     let mut lx = f.left + 8.0;
     for (i, values) in series.iter().enumerate() {

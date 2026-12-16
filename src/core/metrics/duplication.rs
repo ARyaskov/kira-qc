@@ -61,12 +61,12 @@ pub fn dup_level_index(count: u64) -> usize {
     match count {
         0 => 0,
         1..=9 => count as usize - 1,
-        10..=49 => 9,
-        50..=99 => 10,
-        100..=499 => 11,
-        500..=999 => 12,
-        1_000..=4_999 => 13,
-        5_000..=9_999 => 14,
+        10..=50 => 9,
+        51..=100 => 10,
+        101..=500 => 11,
+        501..=1_000 => 12,
+        1_001..=5_000 => 13,
+        5_001..=10_000 => 14,
         _ => 15,
     }
 }
@@ -622,7 +622,12 @@ mod tests {
         assert_eq!(dup_level_index(9), 8);
         assert_eq!(dup_level_index(10), 9);
         assert_eq!(dup_level_index(49), 9);
-        assert_eq!(dup_level_index(50), 10);
+        assert_eq!(dup_level_index(50), 9);
+        assert_eq!(dup_level_index(51), 10);
+        assert_eq!(dup_level_index(100), 10);
+        assert_eq!(dup_level_index(101), 11);
+        assert_eq!(dup_level_index(10_000), 14);
+        assert_eq!(dup_level_index(10_001), 15);
         assert_eq!(dup_level_index(20_000), 15);
     }
 }

@@ -88,6 +88,7 @@ pub struct AggConfig {
     pub dup_window: u64,
     pub dup_length: u16,
     pub duplication_strategy: DuplicationStrategy,
+    pub fastqc_compatible: bool,
     pub seq_tracking_enabled: bool,
     pub adapter_enabled: bool,
     /// Collect per-tile quality when read headers carry tile numbers.
@@ -104,6 +105,7 @@ impl AggConfig {
             dup_window: DEFAULT_DUP_WINDOW,
             dup_length: duplication::DUP_TRUNCATE_TO as u16,
             duplication_strategy: DuplicationStrategy::Prefix,
+            fastqc_compatible: false,
             seq_tracking_enabled: true,
             adapter_enabled: true,
             per_tile_enabled: mode == Mode::Short,
@@ -622,7 +624,9 @@ impl Agg {
         let (per_base_qual, per_base_qual_status) = self.build_per_base_quality(&groups);
         let (per_base_content, per_base_content_status) = self.build_per_base_content(&groups);
         let (per_base_n, per_base_n_status) = self.build_per_base_n(&groups);
-        let (per_tile, per_tile_status) = self.per_tile.rows(&groups);
+        let (per_tile, per_tile_status) = self
+            .per_tile
+            .rows_with_missing_policy(&groups, self.cfg.fastqc_compatible);
 
         let per_seq_qual: Vec<PerSeqQualRow> = self
             .per_seq_mean_q_hist
@@ -711,13 +715,18 @@ impl Agg {
             length_dist: length_dist_status,
             duplication: duplication_status,
             overrepresented: overrep_status,
-            adapter_content: adapter_status,
+            adapter_content: if self.cfg.fastqc_compatible {
+                fastqc_adapter_status
+            } else {
+                adapter_status
+            },
             per_seq_n: per_seq_n_status,
             kmer_content: kmer_status,
         };
 
         FinalMetrics {
             basic,
+            fastqc_compatible: self.cfg.fastqc_compatible,
             groups,
             per_base_qual,
             per_tile,
@@ -735,7 +744,13 @@ impl Agg {
             adapter_names: self.cfg.adapters.names(),
             fastqc_adapter_content,
             fastqc_adapter_status,
-            adapter_position_coverage: self.reads_reaching(self.adapter_deltas.len().checked_div(self.adapter_stride).unwrap_or_default().saturating_sub(1)),
+            adapter_position_coverage: self.reads_reaching(
+                self.adapter_deltas
+                    .len()
+                    .checked_div(self.adapter_stride)
+                    .unwrap_or_default()
+                    .saturating_sub(1),
+            ),
             per_seq_n,
             long_length,
             long_quality: (ctx.mode == Mode::Long).then(|| self.build_long_quality()),
@@ -947,7 +962,7 @@ impl Agg {
         .max(1);
         let mut overrep = Vec::new();
         for (seq, count, _first) in self.seq_tracker.entries() {
-            if u128::from(count) * 1_000 >= u128::from(window_reads) {
+            if u128::from(count) * 1_000 > u128::from(window_reads) {
                 let (source, contaminant_matches) = self.cfg.contaminants.attribute(seq);
                 overrep.push(OverrepRow {
                     sequence: String::from_utf8_lossy(seq).into_owned(),
@@ -1196,6 +1211,7 @@ pub struct Statuses {
 
 pub struct FinalMetrics {
     pub basic: BasicStats,
+    pub fastqc_compatible: bool,
     pub groups: Vec<BaseGroup>,
     pub per_base_qual: Vec<PerBaseQualRow>,
     pub per_tile: Vec<PerTileRow>,
