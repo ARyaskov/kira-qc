@@ -39,7 +39,7 @@ pub const DEFAULT_LONG_ADAPTERS: [(&str, &str); 6] = [
 /// Upper bound on adapters, so per-read scratch can stay on the stack.
 pub const MAX_ADAPTERS: usize = 32;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Adapter {
     pub name: String,
     pub probe: String,
@@ -62,6 +62,10 @@ impl std::fmt::Debug for AdapterSet {
 }
 
 impl AdapterSet {
+    pub(super) fn equivalent(&self, other: &Self) -> bool {
+        self.adapters == other.adapters && self.pattern_to_adapter == other.pattern_to_adapter
+    }
+
     pub fn new(adapters: Vec<Adapter>, with_revcomp: bool) -> Result<Self> {
         if adapters.is_empty() {
             bail!("adapter list is empty");

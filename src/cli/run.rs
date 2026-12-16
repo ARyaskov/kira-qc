@@ -223,7 +223,7 @@ fn run_one(
     }
 
     let t_finalize = Instant::now();
-    let metrics = output.agg.finalize(&output.ctx);
+    let metrics = output.agg.try_finalize(&output.ctx)?;
     log.stage("finalize", t_finalize);
 
     fs::create_dir_all(&out_root)?;

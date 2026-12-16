@@ -126,7 +126,8 @@ impl Default for AggConfig {
 
 #[derive(Clone, Debug)]
 pub struct Agg {
-    pub cfg: AggConfig,
+    pub(crate) cfg: AggConfig,
+    input_offset: Option<u8>,
     pub total_reads: u64,
     pub total_bases: u64,
     pub gc_bases: u64,
@@ -173,6 +174,29 @@ static BASE_LUT: [u8; 256] = build_base_lut();
 
 impl Agg {
     pub fn new(cfg: AggConfig) -> Self {
+        Self::try_new(cfg).expect("invalid aggregate configuration")
+    }
+
+    pub fn config(&self) -> &AggConfig {
+        &self.cfg
+    }
+
+    pub fn try_new(cfg: AggConfig) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            (1..=duplication::MAX_DUP_LENGTH).contains(&cfg.dup_length),
+            "invalid duplication key length"
+        );
+        if let DuplicationStrategy::Sample { percent } = cfg.duplication_strategy {
+            anyhow::ensure!((1..=100).contains(&percent), "invalid sampling percentage");
+        }
+        anyhow::ensure!(
+            !cfg.kmer_enabled || (cfg.mode == Mode::Short && !cfg!(feature = "no-kmer")),
+            "k-mer analysis is unavailable"
+        );
+        Ok(Self::from_config(cfg))
+    }
+
+    fn from_config(cfg: AggConfig) -> Self {
         let kmer_bins = if cfg.mode == Mode::Short && cfg.kmer_enabled {
             (0..kmer_content::BINS)
                 .map(|_| kmer_content::BinCounts::new())
@@ -196,6 +220,7 @@ impl Agg {
         let seq_tracker = SeqTracker::for_strategy(cfg.dup_length, cfg.duplication_strategy);
         Self {
             cfg,
+            input_offset: None,
             total_reads: 0,
             total_bases: 0,
             gc_bases: 0,
@@ -238,7 +263,32 @@ impl Agg {
     }
 
     pub fn update_read(&mut self, read: &ReadView<'_>, phred_offset: u8, read_index: u64) {
+        self.try_update_read(read, phred_offset, read_index)
+            .expect("invalid read");
+    }
+
+    pub fn try_update_read(
+        &mut self,
+        read: &ReadView<'_>,
+        phred_offset: u8,
+        read_index: u64,
+    ) -> anyhow::Result<()> {
+        self.validate_read(read, phred_offset)?;
         self.update_read_with_timings(read, phred_offset, read_index, None, None);
+        Ok(())
+    }
+
+    fn validate_read(&self, read: &ReadView<'_>, offset: u8) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            matches!(offset, 33 | 64)
+                && self.input_offset.is_none_or(|existing| existing == offset),
+            "invalid or inconsistent quality offset"
+        );
+        anyhow::ensure!(
+            read.qual.iter().all(|q| (offset..=126).contains(q)),
+            "quality outside selected encoding"
+        );
+        Ok(())
     }
 
     pub fn update_read_timed(
@@ -248,6 +298,8 @@ impl Agg {
         read_index: u64,
         timing: &mut UpdateTimings,
     ) {
+        self.validate_read(read, phred_offset)
+            .expect("invalid read");
         self.update_read_with_timings(read, phred_offset, read_index, Some(timing), None);
     }
 
@@ -259,6 +311,7 @@ impl Agg {
         timing: Option<&mut UpdateTimings>,
         packed: Option<(usize, Option<u64>)>,
     ) {
+        self.input_offset = Some(phred_offset);
         let len = read.seq.len();
 
         // Zero-length records still count towards the library, and a length of
@@ -475,10 +528,46 @@ impl Agg {
             std::mem::swap(&mut self.seq_tracker, &mut other.seq_tracker);
         }
         self.seq_tracker.reserve_batch(other.seq_tracker.distinct());
-        self.merge(&other);
+        self.merge_compatible(&other);
     }
 
     pub fn merge(&mut self, other: &Agg) {
+        self.try_merge(other).expect("incompatible aggregates");
+    }
+
+    pub fn try_merge(&mut self, other: &Agg) -> anyhow::Result<()> {
+        let a = &self.cfg;
+        let b = &other.cfg;
+        anyhow::ensure!(
+            a.mode == b.mode
+                && a.plan == b.plan
+                && a.kmer_enabled == b.kmer_enabled
+                && a.dup_window == b.dup_window
+                && a.dup_length == b.dup_length
+                && a.duplication_strategy == b.duplication_strategy
+                && a.fastqc_compatible == b.fastqc_compatible
+                && a.seq_tracking_enabled == b.seq_tracking_enabled
+                && a.per_tile_enabled == b.per_tile_enabled
+                && a.adapter_enabled == b.adapter_enabled
+                && a.adapters.equivalent(&b.adapters)
+                && a.contaminants.database() == b.contaminants.database()
+                && self.long_profile == other.long_profile
+                && self
+                    .input_offset
+                    .zip(other.input_offset)
+                    .is_none_or(|(x, y)| x == y),
+            "incompatible analysis settings or quality encoding"
+        );
+        anyhow::ensure!(
+            a.duplication_strategy != DuplicationStrategy::FastQc || !a.seq_tracking_enabled,
+            "ordered FastQC sequence tracking requires one input stream"
+        );
+        self.merge_compatible(other);
+        Ok(())
+    }
+
+    fn merge_compatible(&mut self, other: &Agg) {
+        self.input_offset = self.input_offset.or(other.input_offset);
         self.total_reads += other.total_reads;
         self.total_bases += other.total_bases;
         self.gc_bases += other.gc_bases;
@@ -596,6 +685,24 @@ impl Agg {
     }
 
     pub fn finalize(&self, ctx: &FinalizeContext) -> FinalMetrics {
+        self.try_finalize(ctx)
+            .expect("inconsistent finalization context")
+    }
+
+    pub fn try_finalize(&self, ctx: &FinalizeContext) -> anyhow::Result<FinalMetrics> {
+        anyhow::ensure!(
+            ctx.mode == self.cfg.mode
+                && (!ctx.kmer_enabled || self.cfg.kmer_enabled)
+                && self
+                    .input_offset
+                    .is_none_or(|offset| offset == ctx.encoding.offset()),
+            "finalization context does not match collected data"
+        );
+        self.seq_tracker.ensure_complete()?;
+        Ok(self.finish(ctx))
+    }
+
+    fn finish(&self, ctx: &FinalizeContext) -> FinalMetrics {
         let lengths = self.length_hist.iter_sorted();
         let min_len = lengths.first().map_or(0, |&(length, _)| length);
         let max_len = lengths.last().map_or(0, |&(length, _)| length);
@@ -1377,6 +1484,27 @@ mod tests {
         assert_eq!(m.statuses.overrepresented, Status::Fail);
         assert_eq!(m.overrepresented.len(), 1);
         assert!((m.overrepresented[0].percent - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn checked_api_rejects_malformed_reads_and_incompatible_reductions() {
+        assert!(ReadView::try_new(b"AC", b"!").is_err());
+        let mut a = agg(Mode::Short);
+        let read = ReadView::new(b"AC", b"!!");
+        assert!(a.try_update_read(&read, 64, 0).is_err());
+        assert_eq!(a.total_reads, 0);
+        a.try_update_read(&read, 33, 0).unwrap();
+        assert!(a.try_merge(&agg(Mode::Long)).is_err());
+        let mut b = agg(Mode::Short);
+        b.cfg.dup_length = 20;
+        assert!(a.try_merge(&b).is_err());
+        assert_eq!(a.total_reads, 1);
+        assert!(a.try_finalize(&ctx(Mode::Long)).is_err());
+        let cfg = AggConfig {
+            dup_length: u16::MAX,
+            ..Default::default()
+        };
+        assert!(Agg::try_new(cfg).is_err());
     }
 
     #[test]
