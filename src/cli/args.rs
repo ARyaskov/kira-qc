@@ -57,6 +57,10 @@ pub struct RunArgs {
     #[arg(long, value_enum, default_value_t = ModeArg::Short)]
     pub mode: ModeArg,
 
+    /// Long-read quality profile, available with --mode long.
+    #[arg(long, value_enum)]
+    pub long_profile: Option<LongProfileArg>,
+
     /// Report every base position separately instead of FastQC base groups.
     #[arg(long, default_value_t = false)]
     pub nogroup: bool,
@@ -148,6 +152,14 @@ pub enum ModeArg {
     Short,
     #[value(name = "long")]
     Long,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum LongProfileArg {
+    GenericLong,
+    Ont,
+    #[value(name = "pacbio-hifi")]
+    PacBioHiFi,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]

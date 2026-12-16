@@ -1,4 +1,6 @@
-use crate::core::metrics::{BasicStats, FinalMetrics};
+use crate::core::metrics::{
+    BasicStats, FinalMetrics, LONG_NX_PERCENTILES, LONG_QUALITY_THRESHOLDS,
+};
 use crate::core::model::FinalizeContext;
 use crate::report::{ModuleId, active_modules, write_buffered};
 use crate::{FASTQC_FORMAT_VERSION, KIRA_QC_VERSION};
@@ -123,6 +125,23 @@ fn write_per_seq_quality(w: &mut dyn Write, metrics: &FinalMetrics) -> Result<()
     for row in &metrics.per_seq_qual {
         writeln!(w, "{}\t{}", row.mean_q, row.count)?;
     }
+    if let Some(quality) = &metrics.long_quality {
+        writeln!(w, "#Metric\tValue")?;
+        writeln!(w, "Long-read profile\t{}", quality.profile.name())?;
+        writeln!(
+            w,
+            "Mean base error probability\t{:.9e}",
+            quality.mean_error_probability
+        )?;
+        writeln!(w, "#Threshold\tReads at or above\tBases at or above")?;
+        for (i, threshold) in LONG_QUALITY_THRESHOLDS.iter().enumerate() {
+            writeln!(
+                w,
+                "{}\t{}\t{}",
+                threshold, quality.reads_at_or_above[i], quality.bases_at_or_above[i]
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -179,8 +198,11 @@ fn write_length_dist(
         writeln!(w, "Max\t{}", ll.max)?;
         writeln!(w, "Mean\t{:.1}", ll.mean)?;
         writeln!(w, "Median\t{}", ll.median)?;
-        writeln!(w, "N50\t{}", ll.n50)?;
-        writeln!(w, "N90\t{}", ll.n90)?;
+        for (percent, n) in LONG_NX_PERCENTILES.iter().zip(ll.nx) {
+            writeln!(w, "N{percent}\t{n}")?;
+        }
+        writeln!(w, "L50\t{}", ll.l50)?;
+        writeln!(w, "L90\t{}", ll.l90)?;
         writeln!(w, "Total Bases\t{}", ll.total_bases)?;
         writeln!(w, "#Length\tCount")?;
         for (label, count) in &ll.bins {

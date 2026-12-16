@@ -28,7 +28,10 @@ pub use duplication::{
     SeqTracker,
 };
 pub use kmer_content::KmerRow;
-pub use length_dist::{LengthDistRow, LongLengthSummary};
+pub use length_dist::{
+    LONG_NX_PERCENTILES, LONG_QUALITY_THRESHOLDS, LengthDistRow, LongLengthSummary,
+    LongQualitySummary, LongReadProfile,
+};
 pub use overrepresented::ContaminantList;
 pub use per_base_content::PerBaseContentRow;
 pub use per_base_n::PerBaseNRow;
@@ -130,6 +133,10 @@ pub struct Agg {
     pub per_seq_mean_q_hist: Vec<u64>,
     pub per_seq_gc_hist: [u64; 101],
     short_gc: per_seq_gc::ShortGc,
+    long_profile: LongReadProfile,
+    long_base_q: [u64; MAX_Q + 1],
+    long_reads_at_or_above: [u64; LONG_QUALITY_THRESHOLDS.len()],
+    long_quality_by_length: Vec<[u64; MAX_Q + 1]>,
     pub per_seq_n_hist: [u64; 101],
     pub reads_n_gt10: u64,
     pub reads_n_gt20: u64,
@@ -171,6 +178,11 @@ impl Agg {
             0
         };
         let adapter_reads_any = vec![0u64; stride];
+        let long_quality_by_length = if cfg.mode == Mode::Long {
+            vec![[0; MAX_Q + 1]; LONG_LENGTH_LABELS.len()]
+        } else {
+            Vec::new()
+        };
 
         let seq_tracker = SeqTracker::for_strategy(cfg.dup_length, cfg.duplication_strategy);
         Self {
@@ -186,6 +198,10 @@ impl Agg {
             per_seq_mean_q_hist: vec![0u64; MAX_Q + 1],
             per_seq_gc_hist: [0u64; 101],
             short_gc: per_seq_gc::ShortGc::default(),
+            long_profile: LongReadProfile::default(),
+            long_base_q: [0; MAX_Q + 1],
+            long_reads_at_or_above: [0; LONG_QUALITY_THRESHOLDS.len()],
+            long_quality_by_length,
             per_seq_n_hist: [0u64; 101],
             reads_n_gt10: 0,
             reads_n_gt20: 0,
@@ -198,6 +214,11 @@ impl Agg {
             kmer_bin_counts: [0u64; kmer_content::BINS],
             kmer_total: 0,
         }
+    }
+
+    pub(crate) fn with_long_profile(mut self, profile: LongReadProfile) -> Self {
+        self.long_profile = profile;
+        self
     }
 
     pub fn mode(&self) -> Mode {
@@ -361,11 +382,19 @@ impl Agg {
         let mut error_sum = 0.0f64;
         for (q, &count) in qhist.iter().enumerate() {
             if count > 0 {
+                self.long_base_q[q] += u64::from(count);
                 error_sum += table[q] * count as f64;
             }
         }
         let mean_q = mean_q_from_error_sum(error_sum, len as u64);
-        self.per_seq_mean_q_hist[(mean_q.round() as usize).min(MAX_Q)] += 1;
+        let rounded_q = (mean_q.round() as usize).min(MAX_Q);
+        self.per_seq_mean_q_hist[rounded_q] += 1;
+        self.long_quality_by_length[long_len_bin(len as u64)][rounded_q] += 1;
+        for (i, &threshold) in LONG_QUALITY_THRESHOLDS.iter().enumerate() {
+            if error_sum <= len as f64 * table[threshold] {
+                self.long_reads_at_or_above[i] += 1;
+            }
+        }
 
         let gc_percent = ((gc * 100) + (len as u64 / 2)) / len as u64;
         self.per_seq_gc_hist[(gc_percent as usize).min(100)] += 1;
@@ -458,6 +487,25 @@ impl Agg {
                 }
             }
             Mode::Long => {
+                for (target, &value) in self.long_base_q.iter_mut().zip(&other.long_base_q) {
+                    *target += value;
+                }
+                for (target, &value) in self
+                    .long_reads_at_or_above
+                    .iter_mut()
+                    .zip(&other.long_reads_at_or_above)
+                {
+                    *target += value;
+                }
+                for (dst, src) in self
+                    .long_quality_by_length
+                    .iter_mut()
+                    .zip(&other.long_quality_by_length)
+                {
+                    for (target, &value) in dst.iter_mut().zip(src) {
+                        *target += value;
+                    }
+                }
                 for (t, &s) in self
                     .adapter_reads_any
                     .iter_mut()
@@ -541,10 +589,7 @@ impl Agg {
             let hist = self.short_gc.histogram();
             (hist, per_seq_gc::short_status(&hist))
         } else {
-            (
-                self.per_seq_gc_hist.map(|count| count as f64),
-                self.per_seq_gc_status(),
-            )
+            (self.per_seq_gc_hist.map(|count| count as f64), Status::Pass)
         };
         let per_seq_gc: Vec<PerSeqGcRow> = gc_hist
             .iter()
@@ -641,6 +686,7 @@ impl Agg {
             adapter_names: self.cfg.adapters.names(),
             per_seq_n,
             long_length,
+            long_quality: (ctx.mode == Mode::Long).then(|| self.build_long_quality()),
             kmer_rows,
             statuses,
         }
@@ -794,65 +840,18 @@ impl Agg {
                 }
             }
             Mode::Long => {
-                // Long-read basecallers top out far below Q27; judge on the
-                // median read quality instead.
+                let Some((fail, warn)) = self.long_profile.median_thresholds() else {
+                    return Status::Pass;
+                };
                 let median = quantile_from_hist(&self.per_seq_mean_q_hist, 0.5);
-                if median < 7 {
+                if median < fail {
                     Status::Fail
-                } else if median < 10 {
+                } else if median < warn {
                     Status::Warn
                 } else {
                     Status::Pass
                 }
             }
-        }
-    }
-
-    /// FastQC compares the observed GC distribution with a normal fitted to it
-    /// and sums the absolute deviation.
-    fn per_seq_gc_status(&self) -> Status {
-        let total: u64 = self.per_seq_gc_hist.iter().sum();
-        if total == 0 {
-            return Status::Pass;
-        }
-        let total_f = total as f64;
-        let mean: f64 = self
-            .per_seq_gc_hist
-            .iter()
-            .enumerate()
-            .map(|(gc, &c)| gc as f64 * c as f64)
-            .sum::<f64>()
-            / total_f;
-        let variance: f64 = self
-            .per_seq_gc_hist
-            .iter()
-            .enumerate()
-            .map(|(gc, &c)| {
-                let d = gc as f64 - mean;
-                d * d * c as f64
-            })
-            .sum::<f64>()
-            / total_f;
-        let stdev = variance.sqrt();
-        if stdev <= 0.0 {
-            return Status::Pass;
-        }
-
-        let norm = 1.0 / (stdev * (2.0 * std::f64::consts::PI).sqrt());
-        let mut deviation = 0.0f64;
-        for (gc, &count) in self.per_seq_gc_hist.iter().enumerate() {
-            let d = gc as f64 - mean;
-            let theoretical = total_f * norm * (-(d * d) / (2.0 * variance)).exp();
-            deviation += (count as f64 - theoretical).abs();
-        }
-        let deviation_percent = deviation * 100.0 / total_f;
-
-        if deviation_percent > 30.0 {
-            Status::Fail
-        } else if deviation_percent > 15.0 {
-            Status::Warn
-        } else {
-            Status::Pass
         }
     }
 
@@ -864,7 +863,7 @@ impl Agg {
         if self.empty_reads > 0 {
             return Status::Fail;
         }
-        if distinct_lengths > 1 {
+        if self.cfg.mode == Mode::Short && distinct_lengths > 1 {
             Status::Warn
         } else {
             Status::Pass
@@ -1003,43 +1002,42 @@ impl Agg {
     }
 
     fn build_long_length(&self, sorted: &[(u64, u64)], min: u64, max: u64) -> LongLengthSummary {
-        let labels = [
-            "1-9",
-            "10-99",
-            "100-999",
-            "1k-9.9k",
-            "10k-99k",
-            "100k-999k",
-            "1M-9.9M",
-            "10M+",
-        ];
-        let mut bins = [0u64; 8];
-        let mut median = None;
+        let mut bins = [0u64; LONG_LENGTH_LABELS.len()];
+        let mut lower = None;
+        let mut upper = None;
         let mut cumulative_reads = 0;
         let median_rank = self.total_reads.div_ceil(2);
         for &(len, count) in sorted {
             bins[long_len_bin(len)] += count;
             cumulative_reads += count;
-            if median.is_none() && cumulative_reads >= median_rank {
-                median = Some(len);
+            if cumulative_reads >= median_rank {
+                lower.get_or_insert(len);
+            }
+            if cumulative_reads > self.total_reads / 2 {
+                upper.get_or_insert(len);
             }
         }
         let total_bases = self.total_bases;
-        let n50_target = total_bases.div_ceil(2);
-        let n90_target = (u128::from(total_bases) * 9).div_ceil(10) as u64;
+        let targets = LONG_NX_PERCENTILES
+            .map(|p| (u128::from(total_bases) * u128::from(p)).div_ceil(100) as u64);
+        let mut nx = [0; LONG_NX_PERCENTILES.len()];
+        let mut lx = [0; LONG_NX_PERCENTILES.len()];
+        let mut next = 0;
         let mut cumulative_bases = 0;
-        let mut n50 = None;
-        let mut n90 = None;
+        let mut cumulative_reads = 0;
         if total_bases != 0 {
             for &(len, count) in sorted.iter().rev() {
+                let previous_bases = cumulative_bases;
                 cumulative_bases += len * count;
-                if n50.is_none() && cumulative_bases >= n50_target {
-                    n50 = Some(len);
+                while next < targets.len() && cumulative_bases >= targets[next] {
+                    nx[next] = len;
+                    lx[next] = cumulative_reads + (targets[next] - previous_bases).div_ceil(len);
+                    next += 1;
                 }
-                if cumulative_bases >= n90_target {
-                    n90 = Some(len);
+                if next == targets.len() {
                     break;
                 }
+                cumulative_reads += count;
             }
         }
         let mean = if self.total_reads == 0 {
@@ -1049,18 +1047,37 @@ impl Agg {
         };
 
         LongLengthSummary {
-            bins: labels
+            bins: LONG_LENGTH_LABELS
                 .iter()
                 .enumerate()
                 .map(|(i, l)| ((*l).to_string(), bins[i]))
                 .collect(),
             mean,
-            median: median.unwrap_or(0),
-            n50: n50.unwrap_or(0),
-            n90: n90.unwrap_or(0),
+            median: (lower.unwrap_or(0) + upper.unwrap_or(0)) as f64 / 2.0,
+            n50: nx[2],
+            n90: nx[4],
+            nx,
+            l50: lx[2],
+            l90: lx[4],
             min,
             max,
             total_bases,
+        }
+    }
+
+    fn build_long_quality(&self) -> LongQualitySummary {
+        let error_sum = self
+            .long_base_q
+            .iter()
+            .zip(error_probability_table())
+            .map(|(&count, &probability)| count as f64 * probability)
+            .sum::<f64>();
+        LongQualitySummary {
+            profile: self.long_profile,
+            mean_error_probability: error_sum / self.total_bases.max(1) as f64,
+            reads_at_or_above: self.long_reads_at_or_above,
+            bases_at_or_above: LONG_QUALITY_THRESHOLDS.map(|q| self.long_base_q[q..].iter().sum()),
+            by_length: self.long_quality_by_length.clone(),
         }
     }
 }
@@ -1100,20 +1117,34 @@ pub struct FinalMetrics {
     pub adapter_names: Vec<String>,
     pub per_seq_n: Vec<PerSeqNRow>,
     pub long_length: Option<LongLengthSummary>,
+    pub long_quality: Option<LongQualitySummary>,
     pub kmer_rows: Vec<KmerRow>,
     pub statuses: Statuses,
 }
 
+const LONG_LENGTH_LABELS: [&str; 9] = [
+    "0",
+    "1-9",
+    "10-99",
+    "100-999",
+    "1k-9.9k",
+    "10k-99k",
+    "100k-999k",
+    "1M-9.9M",
+    "10M+",
+];
+
 fn long_len_bin(len: u64) -> usize {
     match len {
-        0..=9 => 0,
-        10..=99 => 1,
-        100..=999 => 2,
-        1_000..=9_999 => 3,
-        10_000..=99_999 => 4,
-        100_000..=999_999 => 5,
-        1_000_000..=9_999_999 => 6,
-        _ => 7,
+        0 => 0,
+        1..=9 => 1,
+        10..=99 => 2,
+        100..=999 => 3,
+        1_000..=9_999 => 4,
+        10_000..=99_999 => 5,
+        100_000..=999_999 => 6,
+        1_000_000..=9_999_999 => 7,
+        _ => 8,
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::core::metrics::FinalMetrics;
+use crate::core::metrics::{FinalMetrics, LONG_NX_PERCENTILES, LONG_QUALITY_THRESHOLDS};
 use crate::core::model::{FinalizeContext, Mode, Status};
 use crate::report::{ModuleId, active_modules, fmt_int, format_timestamp, report_timestamp};
 use crate::{KIRA_QC_VERSION, core::metrics::BasicStats};
@@ -395,6 +395,38 @@ fn per_seq_quality(out: &mut String, metrics: &FinalMetrics, ctx: &FinalizeConte
             "Long-read mode averages error probabilities before converting back to a Phred score, which is the convention used by NanoPlot and related tools.",
         )?;
     }
+    if let Some(quality) = &metrics.long_quality {
+        note(
+            out,
+            &format!(
+                "Profile {}. Mean base error probability {:.6e}.",
+                quality.profile.name(),
+                quality.mean_error_probability
+            ),
+        )?;
+        let reads = metrics
+            .per_seq_qual
+            .iter()
+            .map(|r| r.count)
+            .sum::<u64>()
+            .max(1);
+        let bases = metrics.basic.total_bases.max(1);
+        table(out, "Quality thresholds", |o| {
+            writeln!(
+                o,
+                "<tr><th>Minimum Q</th><th>Reads (%)</th><th>Bases (%)</th></tr>"
+            )?;
+            for (i, threshold) in LONG_QUALITY_THRESHOLDS.iter().enumerate() {
+                writeln!(
+                    o,
+                    "<tr><td>{threshold}</td><td>{:.2}</td><td>{:.2}</td></tr>",
+                    quality.reads_at_or_above[i] as f64 * 100.0 / reads as f64,
+                    quality.bases_at_or_above[i] as f64 * 100.0 / bases as f64
+                )?;
+            }
+            Ok(())
+        })?;
+    }
     let data: Vec<(f64, f64)> = metrics
         .per_seq_qual
         .iter()
@@ -566,9 +598,12 @@ fn length_dist(out: &mut String, metrics: &FinalMetrics) -> Result<()> {
             writeln!(o, "<tr><td>Min</td><td>{}</td></tr>", fmt_int(ll.min))?;
             writeln!(o, "<tr><td>Max</td><td>{}</td></tr>", fmt_int(ll.max))?;
             writeln!(o, "<tr><td>Mean</td><td>{:.1}</td></tr>", ll.mean)?;
-            writeln!(o, "<tr><td>Median</td><td>{}</td></tr>", fmt_int(ll.median))?;
-            writeln!(o, "<tr><td>N50</td><td>{}</td></tr>", fmt_int(ll.n50))?;
-            writeln!(o, "<tr><td>N90</td><td>{}</td></tr>", fmt_int(ll.n90))?;
+            writeln!(o, "<tr><td>Median</td><td>{}</td></tr>", ll.median)?;
+            for (percent, n) in LONG_NX_PERCENTILES.iter().zip(ll.nx) {
+                writeln!(o, "<tr><td>N{percent}</td><td>{}</td></tr>", fmt_int(n))?;
+            }
+            writeln!(o, "<tr><td>L50</td><td>{}</td></tr>", fmt_int(ll.l50))?;
+            writeln!(o, "<tr><td>L90</td><td>{}</td></tr>", fmt_int(ll.l90))?;
             writeln!(
                 o,
                 "<tr><td>Total bases</td><td>{}</td></tr>",

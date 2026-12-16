@@ -1,6 +1,8 @@
-use crate::cli::args::{Cli, DuplicationArg, FormatArg, ModeArg, PhredOffsetArg, RunArgs};
+use crate::cli::args::{
+    Cli, DuplicationArg, FormatArg, LongProfileArg, ModeArg, PhredOffsetArg, RunArgs,
+};
 use crate::core::engine::{self, Input, PhredOffsetConfig, RunConfig};
-use crate::core::metrics::{AdapterSet, ContaminantList};
+use crate::core::metrics::{AdapterSet, ContaminantList, LongReadProfile};
 use crate::core::model::{Encoding, Mode};
 use crate::core::stats::StatsLog;
 use crate::report;
@@ -52,6 +54,9 @@ fn run(args: RunArgs) -> Result<()> {
 }
 
 fn preflight(args: &RunArgs) -> Result<Vec<OutputDestination>> {
+    if args.long_profile.is_some() && !matches!(args.mode, ModeArg::Long) {
+        bail!("--long-profile requires --mode long");
+    }
     if args.reads.is_empty() {
         bail!("no input files given; run `kira-qc --help` for usage");
     }
@@ -198,8 +203,13 @@ fn run_one(
     };
 
     let t_engine = Instant::now();
-    let mut output =
-        engine::run(config).with_context(|| format!("failed to analyse {}", reads.display()))?;
+    let profile = match args.long_profile.unwrap_or(LongProfileArg::GenericLong) {
+        LongProfileArg::GenericLong => LongReadProfile::GenericLong,
+        LongProfileArg::Ont => LongReadProfile::Ont,
+        LongProfileArg::PacBioHiFi => LongReadProfile::PacBioHiFi,
+    };
+    let mut output = engine::run_with_long_profile(config, profile)
+        .with_context(|| format!("failed to analyse {}", reads.display()))?;
     if args.sample_name.is_some() {
         output.ctx.file_name.clone_from(&sample_name);
     }

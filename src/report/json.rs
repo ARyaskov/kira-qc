@@ -4,7 +4,7 @@
 //! bespoke code. This emits the same numbers as JSON so pipelines can read them
 //! directly.
 
-use crate::core::metrics::FinalMetrics;
+use crate::core::metrics::{FinalMetrics, LONG_NX_PERCENTILES, LONG_QUALITY_THRESHOLDS};
 use crate::core::model::{FinalizeContext, Mode};
 use crate::report::{ModuleId, active_modules, format_timestamp, report_timestamp};
 use crate::{FASTQC_FORMAT_VERSION, KIRA_QC_VERSION};
@@ -158,6 +158,94 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
         );
     }
 
+    if modules.contains(&ModuleId::PerSeqQual)
+        && let Some(quality) = &metrics.long_quality
+    {
+        indent(&mut o, 1);
+        o.push_str("\"long_read_quality\": {\n");
+        kv_str(&mut o, 2, "profile", quality.profile.name(), true);
+        indent(&mut o, 2);
+        // Write with scientific notation and full significant precision.
+        let _ = writeln!(
+            o,
+            "\"mean_base_error_probability\": {:.16e},",
+            quality.mean_error_probability
+        );
+        if let Some((fail, warn)) = quality.profile.median_thresholds() {
+            kv_num(
+                &mut o,
+                2,
+                "median_quality_fail_below",
+                f64::from(fail),
+                true,
+            );
+            kv_num(
+                &mut o,
+                2,
+                "median_quality_warn_below",
+                f64::from(warn),
+                true,
+            );
+        }
+        array_of_objects(
+            &mut o,
+            2,
+            "thresholds",
+            &LONG_QUALITY_THRESHOLDS,
+            |o, threshold| {
+                let i = LONG_QUALITY_THRESHOLDS
+                    .iter()
+                    .position(|q| q == threshold)
+                    .unwrap();
+                kv_num(o, 4, "minimum_quality", *threshold as f64, true);
+                let reads = metrics
+                    .per_seq_qual
+                    .iter()
+                    .map(|r| r.count)
+                    .sum::<u64>()
+                    .max(1);
+                let bases = metrics.basic.total_bases.max(1);
+                kv_num(
+                    o,
+                    4,
+                    "read_fraction",
+                    quality.reads_at_or_above[i] as f64 / reads as f64,
+                    true,
+                );
+                kv_num(
+                    o,
+                    4,
+                    "base_fraction",
+                    quality.bases_at_or_above[i] as f64 / bases as f64,
+                    false,
+                );
+            },
+        );
+        let mut rows = Vec::new();
+        if let Some(length) = &metrics.long_length {
+            for ((label, _), counts) in length.bins.iter().zip(&quality.by_length) {
+                for (score, &count) in counts.iter().enumerate() {
+                    if count != 0 {
+                        rows.push((label, score, count));
+                    }
+                }
+            }
+        }
+        array_of_objects(
+            &mut o,
+            2,
+            "quality_by_length",
+            &rows,
+            |o, (label, score, count)| {
+                kv_str(o, 4, "length_bin", label, true);
+                kv_num(o, 4, "quality", *score as f64, true);
+                kv_num(o, 4, "read_count", *count as f64, false);
+            },
+        );
+        o.truncate(o.len() - 2);
+        o.push_str("\n  },\n");
+    }
+
     if modules.contains(&ModuleId::PerSeqGc) {
         array_of_objects(&mut o, 1, "per_sequence_gc", &metrics.per_seq_gc, |o, r| {
             kv_num(o, 3, "gc_percent", r.gc as f64, true);
@@ -186,9 +274,12 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
             kv_num(&mut o, 2, "min", ll.min as f64, true);
             kv_num(&mut o, 2, "max", ll.max as f64, true);
             kv_num(&mut o, 2, "mean", ll.mean, true);
-            kv_num(&mut o, 2, "median", ll.median as f64, true);
-            kv_num(&mut o, 2, "n50", ll.n50 as f64, true);
-            kv_num(&mut o, 2, "n90", ll.n90 as f64, true);
+            kv_num(&mut o, 2, "median", ll.median, true);
+            for (percent, n) in LONG_NX_PERCENTILES.iter().zip(ll.nx) {
+                kv_num(&mut o, 2, &format!("n{percent}"), n as f64, true);
+            }
+            kv_num(&mut o, 2, "l50", ll.l50 as f64, true);
+            kv_num(&mut o, 2, "l90", ll.l90 as f64, true);
             kv_num(&mut o, 2, "total_bases", ll.total_bases as f64, true);
             indent(&mut o, 2);
             o.push_str("\"bins\": [\n");

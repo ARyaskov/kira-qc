@@ -56,3 +56,25 @@ fn long_length_statistics_cover_dense_sparse_and_weighted_boundaries() {
         assert!(report.contains(&format!("\n{row}\n")), "{row}");
     }
 }
+
+#[test]
+fn long_profiles_and_quality_thresholds_use_technology_and_coverage() {
+    let records = [(100, b'I'), (200, b'0')]; // Q40 and Q15
+    let ont = long_report(&records, "long", &["--long-profile", "ont"]);
+    let hifi = long_report(&records, "long", &["--long-profile", "pacbio-hifi"]);
+    let generic = long_report(&records, "long", &[]);
+    assert!(ont.contains(">>Per sequence quality scores\tpass"));
+    assert!(hifi.contains(">>Per sequence quality scores\tfail"));
+    assert!(generic.contains(">>Per sequence quality scores\tpass"));
+    assert!(generic.contains(">>Sequence Length Distribution\tpass"));
+    for row in [
+        "Median\t150",
+        "N10\t200",
+        "N95\t100",
+        "L50\t1",
+        "L90\t2",
+        "20\t1\t100",
+    ] {
+        assert!(generic.contains(&format!("\n{row}\n")), "{row}");
+    }
+}

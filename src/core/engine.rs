@@ -126,6 +126,13 @@ struct WorkerStats {
 }
 
 pub fn run(cfg: RunConfig) -> Result<RunOutput> {
+    run_with_long_profile(cfg, crate::core::metrics::LongReadProfile::default())
+}
+
+pub fn run_with_long_profile(
+    cfg: RunConfig,
+    profile: crate::core::metrics::LongReadProfile,
+) -> Result<RunOutput> {
     if cfg!(feature = "no-kmer") && cfg.kmer_enabled {
         bail!("K-mer analysis is unavailable in builds with the no-kmer feature");
     }
@@ -208,7 +215,7 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
         let tx = result_tx.clone();
         let worker_cfg = agg_cfg.clone();
         workers.push(thread::spawn(move || {
-            run_worker(rx, tx, worker_cfg, stats_enabled);
+            run_worker(rx, tx, worker_cfg, stats_enabled, profile);
         }));
     }
     drop(chunk_rx);
@@ -549,8 +556,9 @@ fn run_worker(
     tx: channel::Sender<(Agg, WorkerStats)>,
     cfg: AggConfig,
     stats_enabled: bool,
+    profile: crate::core::metrics::LongReadProfile,
 ) {
-    let mut agg = Agg::new(cfg);
+    let mut agg = Agg::new(cfg).with_long_profile(profile);
     let mut wstats = WorkerStats::default();
 
     let mut receive_start = stats_enabled.then(Instant::now);
