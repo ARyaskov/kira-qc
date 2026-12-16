@@ -1,3 +1,4 @@
+mod charts;
 pub mod fastqc_txt;
 pub mod html;
 pub mod json;

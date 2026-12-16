@@ -1,7 +1,7 @@
 use crate::core::metrics::{BasicStats, FinalMetrics};
 use crate::core::model::{FinalizeContext, Mode, Status};
 use crate::report::zip::{deterministic_time, list_files_recursive};
-use crate::report::{ModuleId, active_modules, html};
+use crate::report::{ModuleId, active_modules, charts};
 use anyhow::{Context, Result};
 use std::fs;
 use std::io::Write;
@@ -84,58 +84,62 @@ fn collect_figures(
                 PerBaseQual => (
                     "per_base_quality",
                     "Per base sequence quality",
-                    html::latex_svg_per_base_quality,
+                    charts::latex_svg_per_base_quality,
                 ),
                 PerSeqQual => (
                     "per_sequence_quality",
                     "Per sequence quality scores",
-                    html::latex_svg_per_seq_quality,
+                    charts::latex_svg_per_seq_quality,
                 ),
                 Duplication => (
                     "duplication_levels",
                     "Sequence duplication levels",
-                    html::latex_svg_duplication,
+                    charts::latex_svg_duplication,
                 ),
                 AdapterContent => (
                     "adapter_content",
                     "Adapter content",
-                    html::latex_svg_adapter_content,
+                    charts::latex_svg_adapter_content,
                 ),
                 LengthDist => (
                     "sequence_length_distribution",
                     "Sequence length distribution",
-                    html::latex_svg_length_dist,
+                    charts::latex_svg_length_dist,
                 ),
                 PerTile => (
                     "per_tile_quality",
                     "Per tile sequence quality",
-                    html::latex_svg_per_tile,
+                    charts::latex_svg_per_tile,
                 ),
                 PerBaseContent => (
                     "per_base_content",
                     "Per base sequence content",
-                    html::latex_svg_per_base_content,
+                    charts::latex_svg_per_base_content,
                 ),
                 PerSeqGc => (
                     "per_sequence_gc",
                     "Per sequence GC content",
-                    html::latex_svg_per_seq_gc,
+                    charts::latex_svg_per_seq_gc,
                 ),
                 PerBaseN => (
                     "per_base_n",
                     "Per base N content",
-                    html::latex_svg_per_base_n,
+                    charts::latex_svg_per_base_n,
                 ),
                 Overrepresented => (
                     "overrepresented_sequences",
                     "Overrepresented sequences",
-                    html::latex_svg_overrep,
+                    charts::latex_svg_overrep,
                 ),
-                KmerContent => ("kmer_content", "Kmer content", html::latex_svg_kmer_content),
+                KmerContent => (
+                    "kmer_content",
+                    "Kmer content",
+                    charts::latex_svg_kmer_content,
+                ),
                 PerSeqN => (
                     "per_sequence_n",
                     "Per sequence N content",
-                    html::latex_svg_per_seq_n,
+                    charts::latex_svg_per_seq_n,
                 ),
             };
             Ok(fig(name, caption, render(metrics)?))
