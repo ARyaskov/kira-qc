@@ -9,7 +9,7 @@ use crate::core::model::{FinalizeContext, Mode};
 use crate::report::{ModuleId, active_modules, format_timestamp, report_timestamp};
 use crate::{FASTQC_FORMAT_VERSION, KIRA_QC_VERSION};
 use anyhow::{Context, Result};
-use std::fmt::Write as FmtWrite;
+use std::fmt::{NumBuffer, Write as FmtWrite};
 use std::fs;
 use std::path::Path;
 
@@ -117,17 +117,17 @@ fn render_with_provenance(
         o.push_str("\"basic_statistics\": {\n");
         kv_str(&mut o, 2, "file_type", b.file_type, true);
         kv_str(&mut o, 2, "encoding", b.encoding, true);
-        kv_num(&mut o, 2, "total_sequences", b.total_sequences as f64, true);
-        kv_num(&mut o, 2, "total_bases", b.total_bases as f64, true);
-        kv_num(
+        kv_uint(&mut o, 2, "total_sequences", b.total_sequences, true);
+        kv_uint(&mut o, 2, "total_bases", b.total_bases, true);
+        kv_uint(
             &mut o,
             2,
             "sequences_flagged_as_poor_quality",
-            b.poor_quality_sequences as f64,
+            b.poor_quality_sequences,
             true,
         );
-        kv_num(&mut o, 2, "min_length", b.min_len as f64, true);
-        kv_num(&mut o, 2, "max_length", b.max_len as f64, true);
+        kv_uint(&mut o, 2, "min_length", b.min_len, true);
+        kv_uint(&mut o, 2, "max_length", b.max_len, true);
         kv_num(&mut o, 2, "percent_gc", b.gc_percent as f64, false);
         o.push('\n');
         indent(&mut o, 1);
@@ -141,7 +141,7 @@ fn render_with_provenance(
             "per_base_quality",
             &metrics.per_base_qual,
             |o, r| {
-                kv_str(o, 3, "base", &r.group.label(), true);
+                let _ = writeln!(o, "      \"base\": \"{}\",", r.group);
                 kv_num(o, 3, "mean", r.mean, true);
                 kv_num(o, 3, "median", r.median, true);
                 kv_num(o, 3, "lower_quartile", r.lower_quartile, true);
@@ -154,11 +154,11 @@ fn render_with_provenance(
 
     if modules.contains(&ModuleId::PerTile) {
         array_of_objects(&mut o, 1, "per_tile_quality", &metrics.per_tile, |o, r| {
-            kv_num(o, 3, "tile", r.tile as f64, true);
+            kv_uint(o, 3, "tile", u64::from(r.tile), true);
             if let Some(group) = r.lane_group {
-                kv_num(o, 3, "lane_group", f64::from(group + 1), true);
+                kv_uint(o, 3, "lane_group", u64::from(group) + 1, true);
             }
-            kv_str(o, 3, "base", &r.group.label(), true);
+            let _ = writeln!(o, "      \"base\": \"{}\",", r.group);
             kv_num(o, 3, "mean_deviation", r.mean_deviation, false);
         });
     }
@@ -171,7 +171,7 @@ fn render_with_provenance(
             &metrics.per_seq_qual,
             |o, r| {
                 kv_num(o, 3, "quality", r.mean_q as f64, true);
-                kv_num(o, 3, "count", r.count as f64, false);
+                kv_uint(o, 3, "count", r.count, false);
             },
         );
     }
@@ -183,7 +183,7 @@ fn render_with_provenance(
             "per_base_content",
             &metrics.per_base_content,
             |o, r| {
-                kv_str(o, 3, "base", &r.group.label(), true);
+                let _ = writeln!(o, "      \"base\": \"{}\",", r.group);
                 kv_num(o, 3, "g", r.g, true);
                 kv_num(o, 3, "a", r.a, true);
                 kv_num(o, 3, "t", r.t, true);
@@ -273,7 +273,7 @@ fn render_with_provenance(
             |o, (label, score, count)| {
                 kv_str(o, 4, "length_bin", label, true);
                 kv_num(o, 4, "quality", *score as f64, true);
-                kv_num(o, 4, "read_count", *count as f64, false);
+                kv_uint(o, 4, "read_count", *count, false);
             },
         );
         o.truncate(o.len() - 2);
@@ -289,7 +289,7 @@ fn render_with_provenance(
 
     if modules.contains(&ModuleId::PerBaseN) {
         array_of_objects(&mut o, 1, "per_base_n", &metrics.per_base_n, |o, r| {
-            kv_str(o, 3, "base", &r.group.label(), true);
+            let _ = writeln!(o, "      \"base\": \"{}\",", r.group);
             kv_num(o, 3, "n_percent", r.n_percent, false);
         });
     }
@@ -297,7 +297,7 @@ fn render_with_provenance(
     if modules.contains(&ModuleId::PerSeqN) {
         array_of_objects(&mut o, 1, "per_sequence_n", &metrics.per_seq_n, |o, r| {
             kv_num(o, 3, "n_percent", r.n_percent as f64, true);
-            kv_num(o, 3, "count", r.count as f64, false);
+            kv_uint(o, 3, "count", r.count, false);
         });
     }
 
@@ -305,16 +305,16 @@ fn render_with_provenance(
         if let Some(ref ll) = metrics.long_length {
             indent(&mut o, 1);
             o.push_str("\"length_summary\": {\n");
-            kv_num(&mut o, 2, "min", ll.min as f64, true);
-            kv_num(&mut o, 2, "max", ll.max as f64, true);
+            kv_uint(&mut o, 2, "min", ll.min, true);
+            kv_uint(&mut o, 2, "max", ll.max, true);
             kv_num(&mut o, 2, "mean", ll.mean, true);
             kv_num(&mut o, 2, "median", ll.median, true);
             for (percent, n) in LONG_NX_PERCENTILES.iter().zip(ll.nx) {
-                kv_num(&mut o, 2, &format!("n{percent}"), n as f64, true);
+                kv_uint(&mut o, 2, &format!("n{percent}"), n, true);
             }
-            kv_num(&mut o, 2, "l50", ll.l50 as f64, true);
-            kv_num(&mut o, 2, "l90", ll.l90 as f64, true);
-            kv_num(&mut o, 2, "total_bases", ll.total_bases as f64, true);
+            kv_uint(&mut o, 2, "l50", ll.l50, true);
+            kv_uint(&mut o, 2, "l90", ll.l90, true);
+            kv_uint(&mut o, 2, "total_bases", ll.total_bases, true);
             indent(&mut o, 2);
             o.push_str("\"bins\": [\n");
             for (i, (label, count)) in ll.bins.iter().enumerate() {
@@ -333,8 +333,8 @@ fn render_with_provenance(
                 "length_distribution",
                 &metrics.length_dist,
                 |o, r| {
-                    kv_num(o, 3, "length", r.length as f64, true);
-                    kv_num(o, 3, "count", r.count as f64, false);
+                    kv_uint(o, 3, "length", r.length, true);
+                    kv_uint(o, 3, "count", r.count, false);
                 },
             );
         }
@@ -349,13 +349,7 @@ fn render_with_provenance(
             .map(|s| s.total_deduplicated_percent)
             .unwrap_or(100.0);
         kv_num(&mut o, 2, "total_deduplicated_percent", dedup, true);
-        kv_num(
-            &mut o,
-            2,
-            "reads_analysed",
-            ctx.dup_window_reads as f64,
-            true,
-        );
+        kv_uint(&mut o, 2, "reads_analysed", ctx.dup_window_reads, true);
         kv_bool(&mut o, 2, "whole_file", ctx.dup_window_complete, true);
         if let Some(summary) = &metrics.duplication_summary {
             kv_str(&mut o, 2, "strategy", summary.strategy.as_str(), true);
@@ -402,7 +396,7 @@ fn render_with_provenance(
             &metrics.overrepresented,
             |o, r| {
                 kv_str(o, 3, "sequence", &r.sequence, true);
-                kv_num(o, 3, "count", r.count as f64, true);
+                kv_uint(o, 3, "count", r.count, true);
                 kv_num(o, 3, "percent", r.percent, true);
                 kv_str(o, 3, "possible_source", &r.source, true);
                 indent(o, 3);
@@ -462,16 +456,16 @@ fn render_with_provenance(
 
     if modules.contains(&ModuleId::KmerContent) {
         kv_str(&mut o, 1, "kmer_model", "one_window_per_read", true);
-        kv_num(
+        kv_uint(
             &mut o,
             1,
             "kmer_sampled_windows",
-            metrics.kmer_sampled_windows as f64,
+            metrics.kmer_sampled_windows,
             true,
         );
         array_of_objects(&mut o, 1, "kmer_content", &metrics.kmer_rows, |o, r| {
             kv_str(o, 3, "sequence", &r.sequence, true);
-            kv_num(o, 3, "count", r.count as f64, true);
+            kv_uint(o, 3, "count", r.count, true);
             kv_num(o, 3, "adjusted_probability_bound", r.p_value, true);
             kv_num(o, 3, "obs_exp_max", r.obs_exp, true);
             kv_num(
@@ -497,7 +491,7 @@ fn write_adapter_rows(
     names: &[String],
 ) {
     array_of_objects(out, 1, key, rows, |o, row| {
-        kv_str(o, 3, "position", &row.group.label(), true);
+        let _ = writeln!(o, "      \"position\": \"{}\",", row.group);
         indent(o, 3);
         o.push_str("\"adapters\": {");
         for (i, (name, value)) in names.iter().zip(&row.values).enumerate() {
@@ -523,6 +517,16 @@ fn kv_str(o: &mut String, level: usize, key: &str, value: &str, comma: bool) {
         o.push(',');
     }
     o.push('\n');
+}
+
+// Keep integral counters exact above the f64 integer precision limit.
+fn kv_uint(o: &mut String, level: usize, key: &str, value: u64, comma: bool) {
+    indent(o, level);
+    o.push('"');
+    o.push_str(key);
+    o.push_str("\": ");
+    o.push_str(value.format_into(&mut NumBuffer::new()));
+    o.push_str(if comma { ",\n" } else { "\n" });
 }
 
 fn kv_num(o: &mut String, level: usize, key: &str, value: f64, comma: bool) {
@@ -601,17 +605,18 @@ pub fn quote(s: &str) -> String {
 }
 
 /// JSON numbers must be finite; NaN and infinities become `null`.
-fn num(v: f64) -> String {
-    if !v.is_finite() {
-        return "null".to_string();
-    }
-    if v == v.trunc() && v.abs() < 1e15 {
-        format!("{}", v as i64)
-    } else if v.abs() < 1e-6 {
-        format!("{v:.6e}")
-    } else {
-        format!("{:.6}", v)
-    }
+fn num(v: f64) -> impl std::fmt::Display {
+    std::fmt::from_fn(move |f| {
+        if !v.is_finite() {
+            f.write_str("null")
+        } else if v == v.trunc() && v.abs() < 1e15 {
+            f.write_str((v as i64).format_into(&mut NumBuffer::new()))
+        } else if v.abs() < 1e-6 {
+            write!(f, "{v:.6e}")
+        } else {
+            write!(f, "{v:.6}")
+        }
+    })
 }
 
 #[cfg(test)]
@@ -627,11 +632,22 @@ mod tests {
     }
 
     #[test]
+    fn integer_counters_do_not_round_through_floating_point() {
+        let mut text = String::new();
+        kv_uint(&mut text, 1, "reads", (1u64 << 53) + 1, true);
+        kv_uint(&mut text, 1, "bases", u64::MAX, false);
+        assert_eq!(
+            text,
+            "  \"reads\": 9007199254740993,\n  \"bases\": 18446744073709551615\n"
+        );
+    }
+
+    #[test]
     fn numbers_are_finite() {
-        assert_eq!(num(f64::NAN), "null");
-        assert_eq!(num(f64::INFINITY), "null");
-        assert_eq!(num(3.0), "3");
-        assert_eq!(num(2.5), "2.500000");
-        assert_eq!(num(1e-10), "1.000000e-10");
+        assert_eq!(num(f64::NAN).to_string(), "null");
+        assert_eq!(num(f64::INFINITY).to_string(), "null");
+        assert_eq!(num(3.0).to_string(), "3");
+        assert_eq!(num(2.5).to_string(), "2.500000");
+        assert_eq!(num(1e-10).to_string(), "1.000000e-10");
     }
 }

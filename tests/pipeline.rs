@@ -674,6 +674,23 @@ fn html_escapes_untrusted_text() {
 }
 
 #[test]
+fn json_preserves_large_counts_in_the_public_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reads.fq");
+    write_fastq(&path, 1, false);
+    let output = run(config(&path, 1, Mode::Short)).unwrap();
+    let mut metrics = output.agg.finalize(&output.ctx);
+    // Simulate a large reduced data set without generating petabytes of FASTQ.
+    metrics.basic.total_sequences = (1u64 << 53) + 1;
+    metrics.basic.total_bases = u64::MAX;
+    metrics.length_dist[0].count = metrics.basic.total_sequences;
+    let text = report::json::render(&metrics, &output.ctx);
+    assert!(text.contains("\"total_sequences\": 9007199254740993,"));
+    assert!(text.contains("\"total_bases\": 18446744073709551615,"));
+    assert!(text.contains("\"count\": 9007199254740993\n"));
+}
+
+#[test]
 fn json_report_is_written_and_well_formed() {
     let dir = scratch("json");
     let path = dir.join("reads.fastq");

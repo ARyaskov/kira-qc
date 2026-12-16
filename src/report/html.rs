@@ -347,13 +347,7 @@ fn per_base_quality(out: &mut String, metrics: &FinalMetrics) -> Result<()> {
             writeln!(
                 o,
                 "<tr><td>{}</td><td>{:.1}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                esc(&r.group.label()),
-                r.mean,
-                r.median,
-                r.lower_quartile,
-                r.upper_quartile,
-                r.p10,
-                r.p90
+                r.group, r.mean, r.median, r.lower_quartile, r.upper_quartile, r.p10, r.p90
             )?;
         }
         Ok(())
@@ -375,8 +369,8 @@ fn per_tile(out: &mut String, metrics: &FinalMetrics) -> Result<()> {
             writeln!(
                 o,
                 "<tr><td>{}</td><td>{}</td><td>{:.3}</td></tr>",
-                r.tile_label(),
-                esc(&r.group.label()),
+                r.display_tile(),
+                r.group,
                 r.mean_deviation
             )?;
         }
@@ -463,11 +457,7 @@ fn per_base_content(out: &mut String, metrics: &FinalMetrics) -> Result<()> {
             writeln!(
                 o,
                 "<tr><td>{}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td><td>{:.1}</td></tr>",
-                esc(&r.group.label()),
-                r.g,
-                r.a,
-                r.t,
-                r.c
+                r.group, r.g, r.a, r.t, r.c
             )?;
         }
         Ok(())
@@ -537,8 +527,7 @@ fn per_base_n(out: &mut String, metrics: &FinalMetrics) -> Result<()> {
             writeln!(
                 o,
                 "<tr><td>{}</td><td>{:.1}</td></tr>",
-                esc(&r.group.label()),
-                r.n_percent
+                r.group, r.n_percent
             )?;
         }
         Ok(())
@@ -807,7 +796,7 @@ fn adapter_content(out: &mut String, metrics: &FinalMetrics, ctx: &FinalizeConte
         }
         writeln!(o, "</tr>")?;
         for r in rows {
-            write!(o, "<tr><td>{}</td>", esc(&r.group.label()))?;
+            write!(o, "<tr><td>{}</td>", r.group)?;
             for v in &r.values {
                 write!(o, "<td>{:.2}</td>", v)?;
             }

@@ -6,6 +6,11 @@ Its `schema_version` describes the format independently of the binary's
 statuses and provenance. Module payloads are optional and depend on the active
 analysis modules. Readers should allow additional properties.
 
+Read and base totals and integer histogram counts are written as decimal
+integers, including values above 2^53. Consumers should parse those fields
+as integers to preserve every digit. Earlier builds could emit a decimal
+fraction for large totals and lose precision through floating-point conversion.
+
 The `analysis` object records the effective QC profile, sample identity used
 by compatible reports, positional grouping, sampling and thresholds. Each
 module is either active, ignored via a limits file, or unavailable with a

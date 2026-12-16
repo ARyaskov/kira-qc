@@ -64,7 +64,8 @@ pub fn format_timestamp(ts: u64) -> String {
 
 /// Thousands separators for report tables.
 pub fn fmt_int(v: u64) -> String {
-    let s = v.to_string();
+    let mut digits = std::fmt::NumBuffer::new();
+    let s = v.format_into(&mut digits);
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     let len = s.len();
     for (i, ch) in s.chars().enumerate() {

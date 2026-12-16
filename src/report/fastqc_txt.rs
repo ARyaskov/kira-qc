@@ -94,7 +94,7 @@ fn write_per_base_quality(w: &mut dyn Write, metrics: &FinalMetrics) -> Result<(
         writeln!(
             w,
             "{}\t{:.1}\t{}\t{}\t{}\t{}\t{}",
-            row.group.label(),
+            row.group,
             row.mean,
             row.median,
             row.lower_quartile,
@@ -112,8 +112,8 @@ fn write_per_tile(w: &mut dyn Write, metrics: &FinalMetrics) -> Result<()> {
         writeln!(
             w,
             "{}\t{}\t{:.5}",
-            row.tile_label(),
-            row.group.label(),
+            row.display_tile(),
+            row.group,
             row.mean_deviation
         )?;
     }
@@ -151,11 +151,7 @@ fn write_per_base_content(w: &mut dyn Write, metrics: &FinalMetrics) -> Result<(
         writeln!(
             w,
             "{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}",
-            row.group.label(),
-            row.g,
-            row.a,
-            row.t,
-            row.c
+            row.group, row.g, row.a, row.t, row.c
         )?;
     }
     Ok(())
@@ -172,7 +168,7 @@ fn write_per_seq_gc(w: &mut dyn Write, metrics: &FinalMetrics) -> Result<()> {
 fn write_per_base_n(w: &mut dyn Write, metrics: &FinalMetrics) -> Result<()> {
     writeln!(w, "#Base\tN-Count")?;
     for row in &metrics.per_base_n {
-        writeln!(w, "{}\t{:.1}", row.group.label(), row.n_percent)?;
+        writeln!(w, "{}\t{:.1}", row.group, row.n_percent)?;
     }
     Ok(())
 }
@@ -290,7 +286,7 @@ fn write_adapter_content(
         &metrics.adapter_content
     };
     for row in rows {
-        write!(w, "{}", row.group.label())?;
+        write!(w, "{}", row.group)?;
         for v in &row.values {
             write!(w, "\t{:.1}", v)?;
         }

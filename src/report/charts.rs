@@ -162,11 +162,14 @@ pub(super) fn svg_tile_heatmap(
         return Ok(());
     }
 
-    let mut tiles: Vec<_> = metrics
-        .per_tile
-        .iter()
-        .map(|r| (r.lane_group, r.tile))
-        .collect();
+    // Each tile normally occupies a run of many cycles. Keep only the run keys.
+    let mut tiles = Vec::new();
+    for row in &metrics.per_tile {
+        let key = (row.lane_group, row.tile);
+        if tiles.last() != Some(&key) {
+            tiles.push(key);
+        }
+    }
     tiles.sort_unstable();
     tiles.dedup();
     let tile_rows: rustc_hash::FxHashMap<_, _> = tiles
@@ -201,21 +204,20 @@ pub(super) fn svg_tile_heatmap(
         let y = f.top + row as f64 * cell_h;
         let t = (r.mean_deviation / max_abs).clamp(-1.0, 1.0);
         // Blue for above average, red for below.
-        let color = if t >= 0.0 {
+        let (red, green, blue) = if t >= 0.0 {
             let v = (255.0 - 120.0 * t) as u32;
-            format!("#{:02x}{:02x}ff", v, v)
+            (v, v, 255)
         } else {
             let v = (255.0 + 120.0 * t) as u32;
-            format!("#ff{:02x}{:02x}", v, v)
+            (255, v, v)
         };
         writeln!(
             out,
-            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"/>",
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#{red:02x}{green:02x}{blue:02x}\"/>",
             x,
             y,
             cell_w.max(0.5),
             cell_h.max(0.5),
-            color
         )?;
     }
 
