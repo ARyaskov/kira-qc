@@ -46,6 +46,7 @@ fn config(path: &Path, threads: usize, mode: Mode) -> RunConfig {
         phred_offset: PhredOffsetConfig::Auto,
         mode,
         kmer_enabled: false,
+        dup_length: 50,
         dup_window: DEFAULT_DUP_WINDOW,
         nogroup: false,
         adapters: AdapterSet::default_for(mode),

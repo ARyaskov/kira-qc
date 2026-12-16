@@ -108,11 +108,48 @@ fn long_sequences_are_truncated_like_fastqc() {
     let long = vec![b'A'; 300];
     assert_eq!(truncate(&long).len(), 50);
     let medium = vec![b'A'; 75];
-    assert_eq!(truncate(&medium).len(), 75);
+    assert_eq!(truncate(&medium).len(), 50);
 }
 
 #[test]
 fn hashing_folds_case() {
     assert_eq!(hash_seq(b"acgt"), hash_seq(b"ACGT"));
     assert_ne!(hash_seq(b"ACGT"), hash_seq(b"ACGA"));
+}
+
+#[test]
+fn cli_uses_the_configured_comparison_length() {
+    use std::process::Command;
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("reads.fastq");
+    for len in [50, 51, 60, 75, 76] {
+        let mut seq = "A".repeat(len);
+        let first = seq.clone();
+        seq.replace_range(len - 1.., "C");
+        let quality = "5".repeat(len);
+        std::fs::write(
+            &input,
+            format!("@a\n{first}\n+\n{quality}\n@b\n{seq}\n+\n{quality}\n"),
+        )
+        .unwrap();
+        for (options, expected) in [
+            (vec![], if len == 50 { 100.0 } else { 50.0 }),
+            (vec!["--dup-length", "76"], 100.0),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_kira-qc"))
+                .arg(&input)
+                .args(["--quiet", "--no-zip", "-t", "1"])
+                .args(options)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report =
+                std::fs::read_to_string(root.path().join("reads_fastqc/fastqc_data.txt")).unwrap();
+            assert!(report.contains(&format!("#Total Deduplicated Percentage\t{expected:.4}\n")));
+        }
+    }
 }

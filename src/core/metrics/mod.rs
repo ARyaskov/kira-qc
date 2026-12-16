@@ -82,6 +82,7 @@ pub struct AggConfig {
     pub kmer_enabled: bool,
     /// Reads fed to the duplication estimator; 0 means "every read".
     pub dup_window: u64,
+    pub dup_length: u16,
     pub seq_tracking_enabled: bool,
     pub adapter_enabled: bool,
     /// Collect per-tile quality when read headers carry tile numbers.
@@ -96,6 +97,7 @@ impl AggConfig {
             mode,
             kmer_enabled: false,
             dup_window: DEFAULT_DUP_WINDOW,
+            dup_length: duplication::DUP_TRUNCATE_TO as u16,
             seq_tracking_enabled: true,
             adapter_enabled: true,
             per_tile_enabled: mode == Mode::Short,
@@ -167,6 +169,7 @@ impl Agg {
         };
         let adapter_reads_any = vec![0u64; stride];
 
+        let seq_tracker = SeqTracker::for_length(cfg.dup_length);
         Self {
             cfg,
             total_reads: 0,
@@ -186,7 +189,7 @@ impl Agg {
             adapter_deltas: Vec::new(),
             adapter_stride: stride,
             adapter_reads_any,
-            seq_tracker: SeqTracker::new(),
+            seq_tracker,
             per_tile: PerTileQual::new(),
             kmer_bins,
             kmer_bin_counts: [0u64; kmer_content::BINS],

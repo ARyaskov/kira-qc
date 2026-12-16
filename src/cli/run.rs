@@ -182,6 +182,7 @@ fn run_one(
         mode,
         kmer_enabled: args.kmers,
         dup_window: args.dup_window,
+        dup_length: args.dup_length,
         nogroup: args.nogroup,
         adapters,
         contaminants,

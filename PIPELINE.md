@@ -60,7 +60,7 @@ per-read quality histogram, from which the mean error probability is derived.
 **Output:** module-specific aggregates
 
 - **Duplication and overrepresentation** share one exact sequence table, as they
-  do in FastQC. Sequences longer than 75 bp are truncated to 50 bp before
+  do in FastQC. By default, sequences longer than 50 bp are truncated to 50 bp before
   hashing. Counting covers the first `--dup-window` reads; because the window is
   a prefix defined by global read index, the result does not depend on how
   chunks were distributed.

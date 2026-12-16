@@ -61,6 +61,7 @@ pub struct RunConfig {
     pub mode: Mode,
     pub kmer_enabled: bool,
     pub dup_window: u64,
+    pub dup_length: u16,
     pub nogroup: bool,
     pub adapters: Arc<AdapterSet>,
     pub contaminants: Arc<ContaminantList>,
@@ -127,6 +128,11 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
     if cfg!(feature = "no-kmer") && cfg.kmer_enabled {
         bail!("K-mer analysis is unavailable in builds with the no-kmer feature");
     }
+    anyhow::ensure!(
+        (1..=crate::core::metrics::duplication::MAX_DUP_LENGTH).contains(&cfg.dup_length),
+        "duplication comparison length must be in 1..={}",
+        crate::core::metrics::duplication::MAX_DUP_LENGTH,
+    );
     let log = StatsLog::from_env();
     let t_total = Instant::now();
 
@@ -152,6 +158,7 @@ pub fn run(cfg: RunConfig) -> Result<RunOutput> {
         mode: cfg.mode,
         kmer_enabled: cfg.kmer_enabled && cfg.mode == Mode::Short && enabled(ModuleId::KmerContent),
         dup_window: cfg.dup_window,
+        dup_length: cfg.dup_length,
         seq_tracking_enabled: enabled(ModuleId::Duplication) || enabled(ModuleId::Overrepresented),
         per_tile_enabled: cfg.mode == Mode::Short && enabled(ModuleId::PerTile),
         adapter_enabled: enabled(ModuleId::AdapterContent),

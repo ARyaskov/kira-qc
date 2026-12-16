@@ -69,6 +69,10 @@ pub struct RunArgs {
     #[arg(long, default_value_t = crate::core::metrics::DEFAULT_DUP_WINDOW, value_name = "N")]
     pub dup_window: u64,
 
+    /// Maximum number of leading bases compared for duplication and overrepresentation.
+    #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=i64::from(crate::core::metrics::duplication::MAX_DUP_LENGTH)))]
+    pub dup_length: u16,
+
     /// Do not create the ZIP bundle.
     #[arg(long, default_value_t = false)]
     pub no_zip: bool,

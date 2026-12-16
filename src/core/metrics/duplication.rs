@@ -21,9 +21,9 @@ pub const DEFAULT_DUP_WINDOW: u64 = 1_000_000;
 /// Hard ceiling on distinct sequences in a duplication window.
 pub const DUP_DISTINCT_CAP: usize = 2_000_000;
 
-/// FastQC truncates sequences longer than this before hashing them.
-pub const DUP_TRUNCATE_OVER: usize = 75;
-/// ... down to this many bases.
+/// Largest supported comparison key. The distinct cap bounds arena offsets.
+pub const MAX_DUP_LENGTH: u16 = 1024;
+/// Default number of leading bases used in a comparison key.
 pub const DUP_TRUNCATE_TO: usize = 50;
 
 /// FastQC's duplication levels: exact counts 1-9, then widening buckets.
@@ -79,6 +79,7 @@ struct Slot {
 #[derive(Clone, Debug)]
 pub struct SeqTracker {
     distinct_cap: usize,
+    dup_length: usize,
     index: FxHashMap<u64, u32>,
     collisions: FxHashMap<u32, Vec<u32>>,
     slots: Vec<Slot>,
@@ -100,6 +101,7 @@ impl SeqTracker {
     pub fn new() -> Self {
         Self {
             distinct_cap: DUP_DISTINCT_CAP,
+            dup_length: DUP_TRUNCATE_TO,
             index: FxHashMap::default(),
             collisions: FxHashMap::default(),
             slots: Vec::new(),
@@ -109,11 +111,19 @@ impl SeqTracker {
         }
     }
 
+    pub(super) fn for_length(length: u16) -> Self {
+        Self {
+            dup_length: usize::from(length),
+            ..Self::new()
+        }
+    }
+
     /// Reserve for the share of the window this worker is likely to see.
     pub fn with_capacity(entries: usize) -> Self {
         let entries = entries.min(DUP_DISTINCT_CAP);
         Self {
             distinct_cap: DUP_DISTINCT_CAP,
+            dup_length: DUP_TRUNCATE_TO,
             index: FxHashMap::with_capacity_and_hasher(entries, Default::default()),
             collisions: FxHashMap::default(),
             slots: Vec::with_capacity(entries),
@@ -150,8 +160,8 @@ impl SeqTracker {
 
     /// Record one read. `read_index` is the read's global position in the file.
     pub fn add(&mut self, seq: &[u8], read_index: u64) {
-        let truncated = truncate(seq);
-        let mut buffer = [0; DUP_TRUNCATE_OVER];
+        let truncated = &seq[..seq.len().min(self.dup_length)];
+        let mut buffer = [0; MAX_DUP_LENGTH as usize];
         let canonical = &mut buffer[..truncated.len()];
         canonical.copy_from_slice(truncated);
         canonical.make_ascii_uppercase();
@@ -301,11 +311,7 @@ pub fn duplication_status(total_deduplicated_percent: f64) -> crate::core::model
 
 #[inline]
 pub fn truncate(seq: &[u8]) -> &[u8] {
-    if seq.len() > DUP_TRUNCATE_OVER {
-        &seq[..DUP_TRUNCATE_TO]
-    } else {
-        seq
-    }
+    &seq[..seq.len().min(DUP_TRUNCATE_TO)]
 }
 
 /// Case-folded hash of ASCII sequence bytes.
@@ -428,7 +434,7 @@ mod tests {
         let long = vec![b'A'; 200];
         assert_eq!(truncate(&long).len(), DUP_TRUNCATE_TO);
         let short = vec![b'A'; 60];
-        assert_eq!(truncate(&short).len(), 60);
+        assert_eq!(truncate(&short).len(), DUP_TRUNCATE_TO);
     }
 
     #[test]
