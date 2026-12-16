@@ -242,7 +242,7 @@ pub fn run_with_long_profile(
         }
         if let Some(final_agg) = &mut final_agg {
             let t_merge = Instant::now();
-            final_agg.merge(&agg);
+            final_agg.merge_owned(agg);
             merge_time += t_merge.elapsed();
         } else {
             // Reuse the first populated aggregate and its allocated tables.
@@ -576,6 +576,18 @@ fn run_worker(
         wstats.bytes += chunk.bytes.len() as u64;
         wstats.reads += chunk.offsets.len() as u64;
         let phred_offset = chunk.phred_offset;
+        if agg.cfg.seq_tracking_enabled && agg.seq_tracker.is_empty() {
+            let records = if agg.cfg.duplication_strategy
+                == crate::core::metrics::DuplicationStrategy::Prefix
+                && agg.cfg.dup_window > 0
+            {
+                (agg.cfg.dup_window.saturating_sub(chunk.first_read_index))
+                    .min(chunk.offsets.len() as u64) as usize
+            } else {
+                chunk.offsets.len()
+            };
+            agg.seq_tracker.reserve_batch(records);
+        }
         let mut longest_read_so_far = chunk.longest_prior_read;
 
         if stats_enabled {

@@ -171,6 +171,17 @@ impl SeqTracker {
         }
     }
 
+    /// Reserve only for incoming records, bounded by the remaining key budget.
+    pub(crate) fn reserve_batch(&mut self, records: usize) {
+        let additional = records
+            .min(self.distinct_cap.saturating_sub(self.distinct()))
+            .min(16384);
+        self.index.reserve(additional);
+        self.slots.reserve(additional);
+        self.arena
+            .reserve(additional * self.dup_length.min(DUP_TRUNCATE_TO));
+    }
+
     pub fn observed_reads(&self) -> u64 {
         self.observed_reads
     }
@@ -207,10 +218,17 @@ impl SeqTracker {
     /// Record one read. `read_index` is the read's global position in the file.
     pub fn add(&mut self, seq: &[u8], read_index: u64) {
         let truncated = &seq[..seq.len().min(self.dup_length)];
-        let mut buffer = [0; MAX_DUP_LENGTH as usize];
-        let canonical = &mut buffer[..truncated.len()];
-        canonical.copy_from_slice(truncated);
-        canonical.make_ascii_uppercase();
+        // Most FASTQ sources are already uppercase. Borrow those bytes directly.
+        let mut buffer;
+        let canonical = if truncated.iter().any(u8::is_ascii_lowercase) {
+            buffer = [0; MAX_DUP_LENGTH as usize];
+            let normalized = &mut buffer[..truncated.len()];
+            normalized.copy_from_slice(truncated);
+            normalized.make_ascii_uppercase();
+            &*normalized
+        } else {
+            truncated
+        };
         let hash = xxhash_rust::xxh3::xxh3_64(canonical);
         if let DuplicationStrategy::Sample { percent } = self.strategy
             && percent < 100

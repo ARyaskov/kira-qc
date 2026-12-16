@@ -461,6 +461,15 @@ impl Agg {
             || read_index < self.cfg.dup_window
     }
 
+    /// Keep the larger arena and reindex only the smaller set of keys.
+    pub(crate) fn merge_owned(&mut self, mut other: Self) {
+        if self.seq_tracker.distinct() < other.seq_tracker.distinct() {
+            std::mem::swap(&mut self.seq_tracker, &mut other.seq_tracker);
+        }
+        self.seq_tracker.reserve_batch(other.seq_tracker.distinct());
+        self.merge(&other);
+    }
+
     pub fn merge(&mut self, other: &Agg) {
         self.total_reads += other.total_reads;
         self.total_bases += other.total_bases;
@@ -1363,6 +1372,19 @@ mod tests {
         }
         let m2 = b.finalize(&ctx(Mode::Short));
         assert_eq!(m2.statuses.per_base_qual, Status::Fail);
+    }
+
+    #[test]
+    fn owned_reduction_keeps_larger_arena_and_combines_case_variants() {
+        let mut left = agg(Mode::Short);
+        let mut right = agg(Mode::Short);
+        left.seq_tracker.add(b"actg", 0);
+        for (i, seq) in [b"ACTG", b"GCAT", b"TGCA"].iter().enumerate() {
+            right.seq_tracker.add(*seq, i as u64 + 1);
+        }
+        left.merge_owned(right);
+        assert_eq!(left.seq_tracker.entries_sorted()[0], (&b"ACTG"[..], 2, 0));
+        assert_eq!(left.seq_tracker.distinct(), 3);
     }
 
     #[test]
