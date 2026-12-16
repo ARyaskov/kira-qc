@@ -60,7 +60,7 @@ Build options:
 The default build needs no C toolchain: the ZIP writer uses only the pure-Rust
 deflate backend.
 
-The minimum supported Rust version for kira-qc is 1.95.
+The minimum supported Rust version for kira-qc is 1.100.1.
 
 ## Usage
 
