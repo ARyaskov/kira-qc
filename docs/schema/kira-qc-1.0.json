@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "kira-qc JSON report",
+  "type": "object",
+  "required": [
+    "tool", "version", "schema_version", "fastqc_format_version", "generated_at",
+    "filename", "sample_name", "mode", "phred_offset", "encoding_source",
+    "encoding_ambiguous", "analysis", "statuses"
+  ],
+  "properties": {
+    "tool": {"const": "kira-qc"},
+    "version": {"type": "string"},
+    "schema_version": {"const": "1.0"},
+    "fastqc_format_version": {"type": "string"},
+    "generated_at": {"type": "string", "format": "date-time"},
+    "filename": {"type": "string"},
+    "sample_name": {"type": "string"},
+    "mode": {"enum": ["short", "long"]},
+    "phred_offset": {"enum": [33, 64]},
+    "encoding_source": {"enum": ["explicit", "automatic", "long-read default"]},
+    "encoding_ambiguous": {"type": "boolean"},
+    "analysis": {
+      "type": "object",
+      "required": ["format", "profile", "report_sample_key", "position_grouping", "kmer_sampling", "active_modules", "ignored_modules", "unavailable_modules", "thresholds"],
+      "properties": {
+        "format": {"const": "fastq"},
+        "profile": {"enum": ["short", "fastqc-compatible", "generic-long", "ont", "pacbio-hifi"]},
+        "report_sample_key": {"type": "string"},
+        "position_grouping": {"enum": ["per-cycle", "fastqc-style"]},
+        "memory_limit_mib": {"type": "integer", "minimum": 1},
+        "input_source": {"enum": ["file", "stdin"]},
+        "duplication_sampling": {
+          "type": ["object", "null"],
+          "required": ["strategy", "comparison_bases", "reads_retained", "total_reads", "retained_read_fraction", "whole_file"],
+          "properties": {
+            "strategy": {"enum": ["prefix", "fastqc", "sample", "exact"]},
+            "comparison_bases": {"type": "integer", "minimum": 1},
+            "prefix_reads": {"type": "integer", "minimum": 0},
+            "key_sample_percent": {"type": "integer", "minimum": 1, "maximum": 100},
+            "unique_key_freeze_limit": {"type": "integer", "minimum": 1},
+            "reads_retained": {"type": "integer", "minimum": 0},
+            "total_reads": {"type": "integer", "minimum": 0},
+            "retained_read_fraction": {"type": "number", "minimum": 0, "maximum": 1},
+            "whole_file": {"type": "boolean"}
+          }
+        },
+        "kmer_sampling": {
+          "type": ["object", "null"],
+          "required": ["method", "k", "relative_bins", "valid_windows"],
+          "properties": {
+            "method": {"const": "one_window_per_read"},
+            "k": {"type": "integer", "minimum": 1},
+            "relative_bins": {"type": "integer", "minimum": 1},
+            "valid_windows": {"type": "integer", "minimum": 0}
+          }
+        },
+        "active_modules": {"$ref": "#/$defs/moduleNames"},
+        "ignored_modules": {"$ref": "#/$defs/moduleNames"},
+        "unavailable_modules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["module", "reason"],
+            "properties": {
+              "module": {"type": "string"},
+              "reason": {"enum": ["tile_budget_exceeded", "no_usable_tile_data", "tile_data_unavailable", "disabled_at_build_time", "not_requested", "not_supported_by_profile"]}
+            }
+          }
+        },
+        "thresholds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["module", "metric", "operator", "warn", "fail"],
+            "properties": {
+              "module": {"type": "string"},
+              "metric": {"type": "string"},
+              "operator": {"enum": ["<", "<=", ">", ">="]},
+              "warn": {"type": ["number", "null"]},
+              "fail": {"type": ["number", "null"]}
+            }
+          }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["adapters", "contaminants"],
+      "properties": {
+        "adapters": {"$ref": "#/$defs/referenceSet"},
+        "contaminants": {"$ref": "#/$defs/referenceSet"}
+      }
+    },
+    "statuses": {
+      "type": "object",
+      "additionalProperties": {"enum": ["pass", "warn", "fail"]}
+    }
+  },
+  "$defs": {
+    "moduleNames": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+    "referenceSet": {
+      "type": "object",
+      "required": ["source", "entries", "fingerprint", "fingerprint_algorithm"],
+      "properties": {
+        "source": {"enum": ["builtin", "custom"]},
+        "database_version": {"type": "string"},
+        "entries": {"type": "integer", "minimum": 0},
+        "scan_reverse_complement": {"type": "boolean"},
+        "fingerprint": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+        "fingerprint_algorithm": {"const": "xxh3-128-length-prefixed-v1"}
+      }
+    }
+  }
+}

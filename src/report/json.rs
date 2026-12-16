@@ -13,19 +13,45 @@ use std::fmt::Write as FmtWrite;
 use std::fs;
 use std::path::Path;
 
+mod provenance;
+pub use provenance::Provenance;
+
+/// Schema version changes independently of the binary's release version.
+pub const SCHEMA_VERSION: &str = "1.0";
+
 pub fn write(path: &Path, metrics: &FinalMetrics, ctx: &FinalizeContext) -> Result<()> {
-    let text = render(metrics, ctx);
-    fs::write(path, text).with_context(|| format!("failed to write {}", path.display()))?;
-    Ok(())
+    write_report(path, render(metrics, ctx))
+}
+
+pub fn write_with_provenance(
+    path: &Path,
+    metrics: &FinalMetrics,
+    ctx: &FinalizeContext,
+    provenance: &Provenance<'_>,
+) -> Result<()> {
+    write_report(path, render_with_provenance(metrics, ctx, Some(provenance)))
+}
+
+fn write_report(path: &Path, text: String) -> Result<()> {
+    fs::write(path, text).with_context(|| format!("failed to write {}", path.display()))
 }
 
 pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
+    render_with_provenance(metrics, ctx, None)
+}
+
+fn render_with_provenance(
+    metrics: &FinalMetrics,
+    ctx: &FinalizeContext,
+    sources: Option<&Provenance<'_>>,
+) -> String {
     let mut o = String::with_capacity(64 * 1024);
     let ts = report_timestamp();
 
     o.push_str("{\n");
     kv_str(&mut o, 1, "tool", "kira-qc", true);
     kv_str(&mut o, 1, "version", KIRA_QC_VERSION, true);
+    kv_str(&mut o, 1, "schema_version", SCHEMA_VERSION, true);
     kv_str(
         &mut o,
         1,
@@ -33,7 +59,8 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
         FASTQC_FORMAT_VERSION,
         true,
     );
-    kv_str(&mut o, 1, "generated_at", &format_timestamp(ts), true);
+    let timestamp = format_timestamp(ts).replace(" UTC", "Z").replace(' ', "T");
+    kv_str(&mut o, 1, "generated_at", &timestamp, true);
     kv_str(&mut o, 1, "filename", &ctx.source_filename, true);
     kv_str(&mut o, 1, "sample_name", &ctx.sample_name, true);
     kv_str(
@@ -64,6 +91,10 @@ pub fn render(metrics: &FinalMetrics, ctx: &FinalizeContext) -> String {
     );
     // Statuses, keyed by module anchor so they are stable identifiers.
     let modules = active_modules(metrics, ctx);
+    provenance::write_analysis(&mut o, metrics, ctx, &modules, sources);
+    if let Some(sources) = sources {
+        provenance::write_references(&mut o, sources);
+    }
     indent(&mut o, 1);
     o.push_str("\"statuses\": {\n");
     for (i, m) in modules.iter().enumerate() {

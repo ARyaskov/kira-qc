@@ -240,7 +240,17 @@ fn run_one(
 
     let mut extra_files: Vec<String> = Vec::new();
     if args.json {
-        report::json::write(&out_dir.join("kira_qc.json"), &metrics, &output.ctx)?;
+        report::json::write_with_provenance(
+            &out_dir.join("kira_qc.json"),
+            &metrics,
+            &output.ctx,
+            &report::json::Provenance {
+                aggregate: &output.agg,
+                memory_limit_mib: args.memory_limit_mib,
+                custom_adapters: args.adapters.is_some(),
+                stdin: is_stdin,
+            },
+        )?;
         extra_files.push("kira_qc.json".to_string());
     }
 

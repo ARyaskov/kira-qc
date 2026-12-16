@@ -207,6 +207,12 @@ impl ContaminantList {
         &self.database
     }
 
+    pub(crate) fn provenance_entries(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+        self.entries
+            .iter()
+            .map(|entry| (entry.name.as_bytes(), entry.forward.as_slice()))
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
