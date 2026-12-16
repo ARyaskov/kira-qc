@@ -330,7 +330,12 @@ impl LengthHistogram {
     }
 
     pub fn max_len(&self) -> u64 {
-        self.iter_sorted().last().map(|&(l, _)| l).unwrap_or(0)
+        self.sparse
+            .keys()
+            .copied()
+            .max()
+            .map(u64::from)
+            .unwrap_or_else(|| self.dense.len().saturating_sub(1) as u64)
     }
 
     pub fn distinct_lengths(&self) -> usize {

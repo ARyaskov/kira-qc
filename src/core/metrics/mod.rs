@@ -483,16 +483,9 @@ impl Agg {
     }
 
     pub fn finalize(&self, ctx: &FinalizeContext) -> FinalMetrics {
-        let min_len = if self.total_reads == 0 {
-            0
-        } else {
-            self.length_hist.min_len()
-        };
-        let max_len = if self.total_reads == 0 {
-            0
-        } else {
-            self.length_hist.max_len()
-        };
+        let lengths = self.length_hist.iter_sorted();
+        let min_len = lengths.first().map_or(0, |&(length, _)| length);
+        let max_len = lengths.last().map_or(0, |&(length, _)| length);
         let gc_percent = if ctx.mode == Mode::Short {
             let called = self.per_pos_base.iter().map(BaseCounts::called).sum();
             (self.gc_bases * 100).checked_div(called).unwrap_or(0)
@@ -583,15 +576,15 @@ impl Agg {
         let mut length_dist = Vec::new();
         let mut long_length = None;
         if ctx.mode == Mode::Short {
-            for (length, count) in self.length_hist.iter_sorted() {
+            for &(length, count) in &lengths {
                 if count > 0 {
                     length_dist.push(LengthDistRow { length, count });
                 }
             }
         } else {
-            long_length = Some(self.build_long_length());
+            long_length = Some(self.build_long_length(&lengths, min_len, max_len));
         }
-        let length_dist_status = self.length_status();
+        let length_dist_status = self.length_status(lengths.len());
 
         let (duplication, overrepresented, duplication_status, overrep_status, dup_summary) =
             self.build_duplication(ctx);
@@ -859,14 +852,14 @@ impl Agg {
     }
 
     /// FastQC: warn when reads have differing lengths, fail when any read is empty.
-    fn length_status(&self) -> Status {
+    fn length_status(&self, distinct_lengths: usize) -> Status {
         if self.total_reads == 0 {
             return Status::Pass;
         }
         if self.empty_reads > 0 {
             return Status::Fail;
         }
-        if self.length_hist.distinct_lengths() > 1 {
+        if distinct_lengths > 1 {
             Status::Warn
         } else {
             Status::Pass
@@ -1000,8 +993,7 @@ impl Agg {
         (rows, adapter_content::adapter_status(max_percent))
     }
 
-    fn build_long_length(&self) -> LongLengthSummary {
-        let sorted = self.length_hist.iter_sorted();
+    fn build_long_length(&self, sorted: &[(u64, u64)], min: u64, max: u64) -> LongLengthSummary {
         let labels = [
             "1-9",
             "10-99",
@@ -1013,10 +1005,34 @@ impl Agg {
             "10M+",
         ];
         let mut bins = [0u64; 8];
-        for (len, count) in &sorted {
-            bins[long_len_bin(*len)] += count;
+        let mut median = None;
+        let mut cumulative_reads = 0;
+        let median_rank = self.total_reads.div_ceil(2);
+        for &(len, count) in sorted {
+            bins[long_len_bin(len)] += count;
+            cumulative_reads += count;
+            if median.is_none() && cumulative_reads >= median_rank {
+                median = Some(len);
+            }
         }
-        let total_bases = self.length_hist.total_bases();
+        let total_bases = self.total_bases;
+        let n50_target = total_bases.div_ceil(2);
+        let n90_target = (u128::from(total_bases) * 9).div_ceil(10) as u64;
+        let mut cumulative_bases = 0;
+        let mut n50 = None;
+        let mut n90 = None;
+        if total_bases != 0 {
+            for &(len, count) in sorted.iter().rev() {
+                cumulative_bases += len * count;
+                if n50.is_none() && cumulative_bases >= n50_target {
+                    n50 = Some(len);
+                }
+                if cumulative_bases >= n90_target {
+                    n90 = Some(len);
+                    break;
+                }
+            }
+        }
         let mean = if self.total_reads == 0 {
             0.0
         } else {
@@ -1030,11 +1046,11 @@ impl Agg {
                 .map(|(i, l)| ((*l).to_string(), bins[i]))
                 .collect(),
             mean,
-            median: self.length_hist.quantile(0.5),
-            n50: self.length_hist.nxx(0.5),
-            n90: self.length_hist.nxx(0.9),
-            min: self.length_hist.min_len(),
-            max: self.length_hist.max_len(),
+            median: median.unwrap_or(0),
+            n50: n50.unwrap_or(0),
+            n90: n90.unwrap_or(0),
+            min,
+            max,
             total_bases,
         }
     }
