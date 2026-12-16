@@ -1,4 +1,4 @@
-"""Run FastQC and MultiQC on the CLI artifacts from a small FASTQ fixture."""
+"""Compare CLI reports with FastQC 0.12.1 and import them through MultiQC."""
 
 import argparse
 import csv
@@ -19,6 +19,7 @@ def run(*command, **kwargs):
 def sections(archive_path, sample):
     with ZipFile(archive_path) as archive:
         text = archive.read(f"{sample}_fastqc/fastqc_data.txt").decode("utf-8")
+    assert text.splitlines()[0] == "##FastQC\t0.12.1"
     data = {}
     for module in text.split(">>END_MODULE"):
         lines = module.splitlines()
@@ -53,6 +54,7 @@ def reference_report(fastqc, sample, reference):
 
 
 def compare_section(expected, actual, columns, tolerance):
+    assert len(expected[1]) > 1, "empty reference table"
     assert actual[0] == expected[0], (expected[0], actual[0])
     for lhs, rhs in zip(expected[1][1:], actual[1][1:], strict=True):
         assert lhs[:columns] == rhs[:columns], (lhs, rhs)
@@ -131,6 +133,126 @@ def verify_directory_import(binary, root):
     imported = multiqc(root / "multiqc-rerun-extracted", [reports])
     assert set(imported) == {"rerun"}
     assert float(imported["rerun"]["Total Sequences"]) == 9
+
+
+def write_record(stream, sequence):
+    stream.write(f"@read\n{sequence}\n+\n{'5' * len(sequence)}\n")
+
+
+def compare_duplication(expected, actual):
+    label, value = expected[1][0]
+    actual_label, actual_value = actual[1][0]
+    assert label == actual_label == "#Total Deduplicated Percentage"
+    assert math.isclose(float(value), float(actual_value), rel_tol=0, abs_tol=0.0001)
+    header = ["#Duplication Level", "Percentage of total"]
+    assert expected[1][1] == actual[1][1] == header
+    compare_section((expected[0], expected[1][1:]), (actual[0], actual[1][1:]), 1, 0.000001)
+    return float(value)
+
+
+def compare_overrepresentation(expected, actual):
+    assert expected[0] == actual[0], (expected[0], actual[0])
+    expected_rows = {row[0]: row[1:3] for row in expected[1][1:]}
+    actual_rows = {row[0]: row[1:3] for row in actual[1][1:]}
+    assert expected_rows.keys() == actual_rows.keys(), (expected_rows.keys(), actual_rows.keys())
+    for key, (count, percentage) in expected_rows.items():
+        actual_count, actual_percentage = actual_rows[key]
+        assert int(count) == int(actual_count), (key, count, actual_count)
+        assert math.isclose(float(percentage), float(actual_percentage), rel_tol=0, abs_tol=1e-9)
+
+
+def verify_strict_profile(binary, fastqc, root):
+    sample = root / "strict.fastq"
+    prefix = "ATGCGGTACA" * 5
+    with sample.open("w", encoding="ascii") as stream:
+        for _ in range(25):
+            write_record(stream, prefix + "CCGTTCGAGC")
+            write_record(stream, prefix + "TCGTTCGAGC")
+        for _ in range(100):
+            write_record(stream, "CACTAGATCGGAAGAGAGGTCATGACG")
+    expected = reference_report(fastqc, sample, root / "strict-reference")
+    output = root / "strict-candidate"
+    run(str(binary), str(sample), "--fastqc-compatible", "--quiet", "-t", "2", "-o", str(output))
+    actual = output / "strict_fastqc.zip"
+    reference = sections(expected, "strict")
+    candidate = sections(actual, "strict")
+    module = "Sequence Duplication Levels"
+    deduplicated = compare_duplication(reference[module], candidate[module])
+    assert math.isclose(deduplicated, 100 * 2 / 150)
+    bins = {level: float(value) for level, value in candidate[module][1][2:]}
+    assert math.isclose(bins[">10"], 100 / 3, abs_tol=0.000001)
+    assert math.isclose(bins[">50"], 200 / 3, abs_tol=0.000001)
+
+    module = "Adapter Content"
+    assert reference[module][1][0] == candidate[module][1][0]
+    compare_section(reference[module], candidate[module], 1, 0.051)
+    # Require a real match among the shorter reads.
+    assert any(float(value) > 0 for row in candidate[module][1][1:] for value in row[1:])
+
+    module = "Overrepresented sequences"
+    compare_overrepresentation(reference[module], candidate[module])
+    assert len(candidate[module][1]) == 3
+    return expected, actual, deduplicated
+
+
+def verify_freeze(binary, fastqc, root):
+    sample = root / "freeze.fastq"
+    with sample.open("w", encoding="ascii") as stream:
+        for values in (range(100_020), range(1_000)):
+            for n in values:
+                key = "".join("ACGT"[(n >> (2 * i)) & 3] for i in range(10))
+                write_record(stream, key + "CGTACGAATCGT")
+    expected = reference_report(fastqc, sample, root / "freeze-reference")
+    output = root / "freeze-candidate"
+    run(str(binary), str(sample), "--fastqc-compatible", "--quiet", "-t", "4", "-o", str(output))
+    module = "Sequence Duplication Levels"
+    actual = output / "freeze_fastqc.zip"
+    deduplicated = compare_duplication(
+        sections(expected, "freeze")[module], sections(actual, "freeze")[module]
+    )
+    assert 99.0 < deduplicated < 99.02
+
+
+def verify_exact_overrepresentation_boundary(binary, fastqc, root):
+    sample = root / "boundary.fastq"
+    with sample.open("w", encoding="ascii") as stream:
+        for n in range(1_000):
+            write_record(stream, "".join("ACGT"[(n >> (2 * i)) & 3] for i in range(5)))
+    expected = reference_report(fastqc, sample, root / "boundary-reference")
+    output = root / "boundary-candidate"
+    run(str(binary), str(sample), "--fastqc-compatible", "--quiet", "-t", "1", "-o", str(output))
+    module = "Overrepresented sequences"
+    reference = sections(expected, "boundary")[module]
+    actual = sections(output / "boundary_fastqc.zip", "boundary")[module]
+    compare_overrepresentation(reference, actual)
+    assert actual == ("pass", [["#Sequence", "Count", "Percentage", "Possible Source"]])
+
+
+def verify_strict_import(root, expected, actual, deduplicated):
+    for name, archive in [("reference", expected), ("candidate", actual)]:
+        imported = multiqc(root / f"multiqc-strict-{name}", [archive])
+        assert set(imported) == {"strict"}
+        row = imported["strict"]
+        assert int(float(row["Total Sequences"])) == 150
+        assert math.isclose(
+            float(row["total_deduplicated_percentage"]), deduplicated, rel_tol=0, abs_tol=0.0001
+        )
+        assert row["sequence_duplication_levels"] == "fail"
+        assert row["overrepresented_sequences"] == "fail"
+
+
+def verify_pair_import(binary, root):
+    paired = root / "paired"
+    reads = root / "interleaved.fq"
+    reads.write_bytes(b"@pair/1\nACGT\n+\n5555\n@pair/2\nGGGGGG\n+\n555555\n")
+    run(str(binary), "--interleaved", str(reads), "--sample-name", "mates",
+        "-o", str(paired), "--quiet")
+    archives = sorted(paired.glob("*.zip"))
+    assert len(archives) == 2
+    imported = multiqc(root / "multiqc-paired", archives)
+    assert {name: float(row["%GC"]) for name, row in imported.items()} == {
+        "mates_R1": 50.0, "mates_R2": 100.0
+    }, imported
 
 
 def verify_named_files(binary, root):
@@ -214,10 +336,18 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("fastqc_directory", type=Path)
     args = parser.parse_args()
+    binary = args.binary.resolve()
+    fastqc = args.fastqc_directory.resolve()
     with TemporaryDirectory() as temp:
-        verify_named_files(args.binary.resolve(), Path(temp))
-        verify_gc(args.binary.resolve(), args.fastqc_directory.resolve(), Path(temp))
-        verify_tiles(args.binary.resolve(), args.fastqc_directory.resolve(), Path(temp))
-        verify_imported_metric_statuses(Path(temp))
-        verify_directory_import(args.binary.resolve(), Path(temp))
-        verify(args.binary.resolve(), args.fastqc_directory.resolve(), Path(temp))
+        root = Path(temp)
+        verify_gc(binary, fastqc, root)
+        verify_tiles(binary, fastqc, root)
+        expected, actual, deduplicated = verify_strict_profile(binary, fastqc, root)
+        verify_freeze(binary, fastqc, root)
+        verify_exact_overrepresentation_boundary(binary, fastqc, root)
+        verify_strict_import(root, expected, actual, deduplicated)
+        verify_named_files(binary, root)
+        verify_pair_import(binary, root)
+        verify_imported_metric_statuses(root)
+        verify_directory_import(binary, root)
+        verify(binary, fastqc, root)

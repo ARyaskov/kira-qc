@@ -70,8 +70,10 @@ per-read quality histogram, from which the mean error probability is derived.
   strands.
 - **Per tile sequence quality** accumulates quality sums per tile and position,
   capped at 4096 tiles.
-- **K-mer Content** is opt-in and uses a rolling 2-bit encoding over ten
-  positional bins.
+- **K-mer Content** is opt-in. It samples one window per eligible read and
+  evaluates enrichment in all ten relative position bins.
+- **Ordered duplication** runs in the producer for the FastQC strategy.
+  The sample and exact strategies aggregate across the entire stream.
 
 With `KIRA_STATS=1`, `producer.elapsed` includes opening the input, reading,
 packing and sending chunks. `producer.parse` measures calls to the reader,
@@ -84,8 +86,9 @@ across all worker threads, so they can exceed the elapsed pipeline time.
 **Output:** merged aggregate
 **Purpose:** combine partial results.
 
-Every accumulator is a commutative, associative sum, so the merge order is
-irrelevant and the result is identical for any thread count.
+Workers sum histograms and combine counts using global record indices.
+Order-sensitive selection and tile namespace assignment happen before dispatch.
+The reducer reuses the larger sequence arena when merging worker results.
 
 ### 6) Finalisation
 **Input:** merged aggregate
@@ -95,17 +98,16 @@ Per-position data is collapsed into FastQC's widening base groups: positions 1
 to 9 individually, then intervals that grow with read length. This keeps the
 report bounded for long reads, and it is the row format MultiQC expects.
 
-Statuses use FastQC's thresholds. Adapter percentages are divided by the number
-of reads that actually reach each position, so variable-length libraries are not
-diluted.
+Short-read adapter output includes both coverage-normalized and library-wide
+percentages. The latter determine status in the FastQC profile. See the
+[profile guide](docs/profiles.md) for the long-read screening thresholds.
 
 ### 7) Report writing
 **Input:** finalised metrics
 **Output:** report files
 
-All writers walk one shared module registry, so `fastqc_data.txt`, `summary.txt`,
-the HTML report and the JSON report can never disagree about which modules the
-run produced. Every interpolated string is escaped for its target format.
+The analysis plan controls collectors and report sections. The FastQC text
+exchange file always includes basic metadata for downstream parsers.
 
 ## Output artifacts
 
@@ -122,12 +124,12 @@ Output is byte-identical across thread counts, including the ZIP bundle, which
 uses a fixed archive timestamp. `SOURCE_DATE_EPOCH` pins the report timestamp.
 A multi-chunk test compares the complete reports and ZIP bundles across 1, 2, 4
 and 16 threads. The compatibility job also compares selected metrics against
-FastQC 0.12.1 and imports its ZIP and the generated ZIPs with MultiQC 1.33.
+FastQC 0.12.1 and imports its ZIP and the generated ZIPs with MultiQC 1.33 and 1.35.
 
 ## Performance considerations
 
-- The input is read once; encoding detection does not re-open or re-inflate it
+- Single-end QC reads the input once. Paired QC validates and spools each mate before analysis.
 - Memory-mapped I/O for plain FASTQ, streaming decompression otherwise
-- 2 MiB chunks and a bounded channel keep peak memory proportional to threads
+- The [memory budget](docs/memory.md) accounts for workers, input buffers and collector growth
 - One fused pass per short read instead of separate counting passes
 - Worker-local aggregation with no shared mutable state
