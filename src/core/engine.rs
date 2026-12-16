@@ -182,18 +182,16 @@ pub fn run_with_long_profile(
     let threads = cfg.threads.max(1);
     let (chunk_tx, chunk_rx) = channel::bounded::<PackedChunk>(CHANNEL_SLACK);
 
-    let enabled = |module: crate::report::ModuleId| {
-        !cfg.ignored_modules
-            .iter()
-            .any(|name| name == module.anchor())
-    };
-    use crate::report::ModuleId;
+    use crate::core::analysis_plan::{AnalysisPlan, ModuleId};
+    let plan = AnalysisPlan::new(cfg.mode, cfg.kmer_enabled, &cfg.ignored_modules);
+    let enabled = |module| plan.enabled(module);
     let track_sequences = cfg.mode == Mode::Short
         && (enabled(ModuleId::Duplication) || enabled(ModuleId::Overrepresented));
     let ordered_tracker = (track_sequences
         && cfg.duplication_strategy == DuplicationStrategy::FastQc)
         .then(|| SeqTracker::for_strategy(cfg.dup_length, DuplicationStrategy::FastQc));
     let agg_cfg = AggConfig {
+        plan,
         mode: cfg.mode,
         kmer_enabled: cfg.kmer_enabled && cfg.mode == Mode::Short && enabled(ModuleId::KmerContent),
         dup_window: cfg.dup_window,
@@ -401,7 +399,13 @@ impl MemoryBudget {
             } else {
                 0
             };
-            (workers + 1).saturating_mul(2 * (752 + 40 + 16 * adapters))
+            let quality = u64::from(
+                cfg.plan
+                    .enabled(crate::core::analysis_plan::ModuleId::PerBaseQual),
+            ) * std::mem::size_of::<crate::core::model::QualHist>() as u64;
+            let bases = u64::from(cfg.plan.position_bases())
+                * std::mem::size_of::<crate::core::metrics::BaseCounts>() as u64;
+            (workers + 1).saturating_mul(2 * (quality + bases + 16 * adapters))
         };
         let key_limit = match cfg.duplication_strategy {
             DuplicationStrategy::FastQc => 100_000,

@@ -1,3 +1,4 @@
+use crate::core::analysis_plan::{AnalysisPlan, ModuleId};
 use crate::core::fastq::ReadView;
 use crate::core::model::{
     BaseGroup, Encoding, FinalizeContext, LengthHistogram, MAX_Q, Mode, QualHist, Status,
@@ -81,6 +82,7 @@ pub struct UpdateTimings {
 
 #[derive(Clone, Debug)]
 pub struct AggConfig {
+    pub plan: AnalysisPlan,
     pub mode: Mode,
     /// K-mer content is opt-in.
     pub kmer_enabled: bool,
@@ -101,6 +103,7 @@ impl AggConfig {
     pub fn defaults_for(mode: Mode) -> Self {
         Self {
             mode,
+            plan: AnalysisPlan::new(mode, true, &[]),
             kmer_enabled: false,
             dup_window: DEFAULT_DUP_WINDOW,
             dup_length: duplication::DUP_TRUNCATE_TO as u16,
@@ -127,6 +130,7 @@ pub struct Agg {
     pub total_reads: u64,
     pub total_bases: u64,
     pub gc_bases: u64,
+    called_bases: u64,
     pub n_bases: u64,
     pub empty_reads: u64,
     pub length_hist: LengthHistogram,
@@ -195,6 +199,7 @@ impl Agg {
             total_reads: 0,
             total_bases: 0,
             gc_bases: 0,
+            called_bases: 0,
             n_bases: 0,
             empty_reads: 0,
             length_hist: LengthHistogram::new(),
@@ -283,17 +288,18 @@ impl Agg {
         timing: Option<&mut UpdateTimings>,
         packed: Option<(usize, Option<u64>)>,
     ) {
-        if self.per_pos_qual.len() < len {
+        let plan = self.cfg.plan;
+        if plan.enabled(ModuleId::PerBaseQual) && self.per_pos_qual.len() < len {
             self.per_pos_qual.resize(len, [0u64; MAX_Q + 1]);
         }
-        if self.per_pos_base.len() < len {
+        if plan.position_bases() && self.per_pos_base.len() < len {
             self.per_pos_base.resize(len, BaseCounts::zero());
         }
 
         let seq = &read.seq[..len];
         let qual = &read.qual[..len];
-        let per_pos_base = &mut self.per_pos_base[..len];
-        let per_pos_qual = &mut self.per_pos_qual[..len];
+        let mut ungrouped = BaseCounts::zero();
+        let mut called = len as u64;
 
         let gc_model_len = per_seq_gc::model_length(len);
         let mut gc_prefix = 0;
@@ -306,7 +312,7 @@ impl Agg {
             .filter(|_| self.cfg.per_tile_enabled)
             .and_then(|key| self.per_tile.prepare(key, len));
         for i in 0..len {
-            let bc = &mut per_pos_base[i];
+            let bc = self.per_pos_base.get_mut(i).unwrap_or(&mut ungrouped);
             match BASE_LUT[(seq[i] & 0xDF) as usize] {
                 0 => bc.a += 1,
                 1 => {
@@ -322,7 +328,7 @@ impl Agg {
                     bc.n += 1;
                     n_count += 1;
                 }
-                _ => {}
+                _ => called -= 1,
             }
 
             if i + 1 == gc_model_len {
@@ -333,10 +339,13 @@ impl Agg {
             if let Some(acc) = tile.as_deref_mut() {
                 acc.observe(i, q as u64);
             }
-            per_pos_qual[i][q] += 1;
+            if let Some(hist) = self.per_pos_qual.get_mut(i) {
+                hist[q] += 1;
+            }
             sum_q += q as u64;
         }
 
+        self.called_bases += called - n_count;
         self.gc_bases += gc;
         self.n_bases += n_count;
 
@@ -344,7 +353,9 @@ impl Agg {
         let mean_q = sum_q / len as u64;
         self.per_seq_mean_q_hist[(mean_q as usize).min(MAX_Q)] += 1;
 
-        self.short_gc.add(gc_model_len, gc_prefix);
+        if plan.enabled(ModuleId::PerSeqGc) {
+            self.short_gc.add(gc_model_len, gc_prefix);
+        }
 
         let stride = self.adapter_stride;
         if stride != 0 {
@@ -471,6 +482,7 @@ impl Agg {
         self.total_reads += other.total_reads;
         self.total_bases += other.total_bases;
         self.gc_bases += other.gc_bases;
+        self.called_bases += other.called_bases;
         self.n_bases += other.n_bases;
         self.empty_reads += other.empty_reads;
         self.length_hist.merge(&other.length_hist);
@@ -588,7 +600,7 @@ impl Agg {
         let min_len = lengths.first().map_or(0, |&(length, _)| length);
         let max_len = lengths.last().map_or(0, |&(length, _)| length);
         let gc_percent = if ctx.mode == Mode::Short {
-            let called = self.per_pos_base.iter().map(BaseCounts::called).sum();
+            let called = self.called_bases;
             (self.gc_bases * 100).checked_div(called).unwrap_or(0)
         } else {
             ((self.gc_bases * 100) + self.total_bases / 2)
@@ -611,14 +623,28 @@ impl Agg {
         };
 
         let groups = if ctx.mode == Mode::Short {
-            make_base_groups(self.per_pos_base.len(), ctx.nogroup)
+            make_base_groups(max_len as usize, ctx.nogroup)
         } else {
             Vec::new()
         };
 
-        let (per_base_qual, per_base_qual_status) = self.build_per_base_quality(&groups);
-        let (per_base_content, per_base_content_status) = self.build_per_base_content(&groups);
-        let (per_base_n, per_base_n_status) = self.build_per_base_n(&groups);
+        let (per_base_qual, per_base_qual_status) = if self.cfg.plan.enabled(ModuleId::PerBaseQual)
+        {
+            self.build_per_base_quality(&groups)
+        } else {
+            (Vec::new(), Status::Pass)
+        };
+        let (per_base_content, per_base_content_status) =
+            if self.cfg.plan.enabled(ModuleId::PerBaseContent) {
+                self.build_per_base_content(&groups)
+            } else {
+                (Vec::new(), Status::Pass)
+            };
+        let (per_base_n, per_base_n_status) = if self.cfg.plan.enabled(ModuleId::PerBaseN) {
+            self.build_per_base_n(&groups)
+        } else {
+            (Vec::new(), Status::Pass)
+        };
         let (per_tile, per_tile_status) = self
             .per_tile
             .rows_with_missing_policy(&groups, self.cfg.fastqc_compatible);
@@ -953,6 +979,15 @@ impl Agg {
         let summary = self.seq_tracker.duplication_levels();
         let dup_status = duplication::duplication_status(summary.total_deduplicated_percent);
 
+        if !self.cfg.plan.enabled(ModuleId::Overrepresented) {
+            return (
+                summary.rows.clone(),
+                Vec::new(),
+                dup_status,
+                Status::Pass,
+                Some(summary),
+            );
+        }
         let window_reads = match summary.strategy {
             DuplicationStrategy::FastQc | DuplicationStrategy::Sample { .. } => self.total_reads,
             _ => summary.observed_reads,

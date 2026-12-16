@@ -845,3 +845,24 @@ fn memory_budget_rejects_oversized_short_read_before_histogram_allocation() {
     cfg.memory_limit_mib = 128;
     assert_eq!(run(cfg).unwrap().agg.total_reads, 1);
 }
+
+#[test]
+fn ignored_position_modules_allocate_no_histograms_and_keep_basic_gc() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ignored.fq");
+    std::fs::write(&path, b"@read\nGCAANY\n+\n!!!!!!\n").unwrap();
+    let mut cfg = config(&path, 1, Mode::Short);
+    cfg.ignored_modules = [
+        "per_base_sequence_quality",
+        "per_base_sequence_content",
+        "per_base_n_content",
+    ]
+    .map(String::from)
+    .to_vec();
+    let output = run(cfg).unwrap();
+    assert!(output.agg.per_pos_base.is_empty());
+    assert!(output.agg.per_pos_qual.is_empty());
+    let metrics = output.agg.finalize(&output.ctx);
+    assert_eq!(metrics.basic.gc_percent, 50);
+    assert_eq!(metrics.adapter_position_coverage, vec![1; 6]);
+}
