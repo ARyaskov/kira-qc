@@ -179,13 +179,19 @@ pub struct BaseGroup {
     pub end: u32,
 }
 
+impl std::fmt::Display for BaseGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.start)?;
+        if self.start != self.end {
+            write!(f, "-{}", self.end)?;
+        }
+        Ok(())
+    }
+}
+
 impl BaseGroup {
     pub fn label(&self) -> String {
-        if self.start == self.end {
-            self.start.to_string()
-        } else {
-            format!("{}-{}", self.start, self.end)
-        }
+        self.to_string()
     }
 
     /// Plotting x coordinate.
@@ -205,12 +211,13 @@ pub fn make_base_groups(max_len: usize, nogroup: bool) -> Vec<BaseGroup> {
         return Vec::new();
     }
     if nogroup || max_len <= 75 {
-        return (1..=max_len)
-            .map(|p| BaseGroup {
-                start: p as u32,
-                end: p as u32,
-            })
-            .collect();
+        return Vec::from_fn(max_len, |i| {
+            let position = (i + 1) as u32;
+            BaseGroup {
+                start: position,
+                end: position,
+            }
+        });
     }
 
     let mut interval = 1;

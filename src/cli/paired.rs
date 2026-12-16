@@ -186,7 +186,7 @@ impl PairSummary {
 }
 
 fn length_bin(length: usize) -> u32 {
-    usize::BITS - length.leading_zeros()
+    length.bit_width()
 }
 
 fn length_bounds(bin: u32) -> (usize, usize) {
@@ -232,5 +232,21 @@ fn quality_label(index: u8, encoding: Encoding) -> String {
         "NA".into()
     } else {
         index.saturating_sub(encoding.offset()).to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paired_length_bins_cover_zero_and_word_boundaries() {
+        assert_eq!(length_bounds(length_bin(0)), (0, 0));
+        for bit in 0..usize::BITS {
+            let lo = 1usize << bit;
+            let hi = lo.saturating_add(lo - 1);
+            assert_eq!(length_bounds(length_bin(lo)), (lo, hi));
+            assert_eq!(length_bin(hi), length_bin(lo));
+        }
     }
 }

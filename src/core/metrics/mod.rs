@@ -199,9 +199,7 @@ impl Agg {
 
     fn from_config(cfg: AggConfig) -> Self {
         let kmer_bins = if cfg.mode == Mode::Short && cfg.kmer_enabled {
-            (0..kmer_content::BINS)
-                .map(|_| kmer_content::BinCounts::new())
-                .collect()
+            Vec::from_fn(kmer_content::BINS, |_| kmer_content::BinCounts::new())
         } else {
             Vec::new()
         };

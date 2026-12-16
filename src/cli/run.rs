@@ -130,7 +130,7 @@ fn preflight(args: &RunArgs) -> Result<Vec<OutputDestination>> {
             None if is_stdin => Path::new("."),
             None => reads
                 .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
+                .filter(|parent| !parent.is_empty())
                 .unwrap_or(Path::new(".")),
         };
         let root = resolve_output_root(root)?;
@@ -195,7 +195,7 @@ fn run_paired(
     let root = args.out.as_deref().unwrap_or_else(|| {
         first
             .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
+            .filter(|parent| !parent.is_empty())
             .unwrap_or(Path::new("."))
     });
     let root = resolve_output_root(root)?;

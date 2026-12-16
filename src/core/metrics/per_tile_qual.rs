@@ -51,10 +51,16 @@ pub struct PerTileRow {
 
 impl PerTileRow {
     pub fn tile_label(&self) -> String {
-        match self.lane_group {
-            Some(lane) => format!("{}:{}", lane + 1, self.tile),
-            None => self.tile.to_string(),
-        }
+        self.display_tile().to_string()
+    }
+
+    pub(crate) fn display_tile(&self) -> impl std::fmt::Display {
+        std::fmt::from_fn(move |f| {
+            if let Some(lane) = self.lane_group {
+                write!(f, "{}:", lane + 1)?;
+            }
+            write!(f, "{}", self.tile)
+        })
     }
 }
 
@@ -290,31 +296,30 @@ pub(crate) fn parse_tile_key(header: &[u8]) -> Option<(&[u8], u32)> {
         .iter()
         .position(|&b| b == b' ' || b == b'\t')
         .unwrap_or(header.len());
-    let name = &header[..end];
-    let name = name.strip_prefix(b"@").unwrap_or(name);
-
-    let mut separators = name
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &b)| (b == b':').then_some(i));
-    let legacy_end = separators.nth(1)?;
-    let modern_end = separators.nth(1)?;
-    let mut fields = name.split(|&b| b == b':');
+    let name = header[..end].trim_prefix(b"@");
+    // Only the first seven fields distinguish legacy and modern headers.
+    let mut fields = name.splitn(7, |&b| b == b':');
     let legacy_tile = fields.nth(2)?;
     let modern_tile = fields.nth(1)?;
-    let (namespace, field) = match (fields.next(), fields.next()) {
-        (None, None) => (&name[..legacy_end], legacy_tile),
-        (Some(_), Some(_)) => (&name[..modern_end], modern_tile),
+    let field = match (fields.next(), fields.next()) {
+        (None, None) => legacy_tile,
+        (Some(_), Some(_)) => modern_tile,
         _ => return None,
     };
-
-    if field.is_empty() || !field.iter().all(|b| b.is_ascii_digit()) {
+    if field.is_empty() {
         return None;
     }
-    Some((
-        namespace,
-        std::str::from_utf8(field).ok()?.parse::<u32>().ok()?,
-    ))
+    // Use the selected field's position, even if its digits also occur in the prefix.
+    let start = name.subslice_range(field)?.start;
+    let namespace = &name[..start - 1];
+    let tile = field.iter().try_fold(0u32, |value, &byte| {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        value.checked_mul(10)?.checked_add(u32::from(digit))
+    })?;
+    Some((namespace, tile))
 }
 
 #[cfg(test)]
@@ -331,6 +336,27 @@ mod tests {
     fn parses_legacy_header() {
         let h = b"@HWUSI-EAS100R:6:73:941:1973#0/1";
         assert_eq!(parse_tile(h), Some(73));
+    }
+
+    #[test]
+    fn tile_namespace_uses_field_position_and_accepts_only_decimal_u32() {
+        for &header in &[
+            b"@1101:1:1101:2:1101:3:4 extra:tag".as_slice(),
+            b"1101:1:1101:2:1101:3:4",
+        ] {
+            assert_eq!(
+                parse_tile_key(header),
+                Some((b"1101:1:1101:2".as_slice(), 1101))
+            );
+        }
+        assert_eq!(
+            parse_tile_key(b"@x:1:0007:8:9"),
+            Some((b"x:1".as_slice(), 7))
+        );
+        assert_eq!(parse_tile(b"x:1:4294967295:8:9"), Some(u32::MAX));
+        for field in ["", "+1", "-1", "1a", "4294967296"] {
+            assert_eq!(parse_tile(format!("x:1:{field}:8:9").as_bytes()), None);
+        }
     }
 
     #[test]
