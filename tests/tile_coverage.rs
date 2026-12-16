@@ -34,4 +34,15 @@ fn late_tile_headers_and_unequal_cycle_coverage_are_reported() {
     assert!(tile.contains("1001\t1\t0.00000\n"));
     assert!(!tile.contains("1001\t2\t"));
     assert!(tile.contains("1002\t2\t0.00000\n"));
+    let html = std::fs::read_to_string(directory.path().join("reads_fastqc.html")).unwrap();
+    let section = html
+        .split("id=\"per_tile_sequence_quality\"")
+        .nth(1)
+        .unwrap();
+    let figure = section
+        .split("</svg>")
+        .find(|svg| svg.contains("#ffffff"))
+        .unwrap();
+    // The uncovered cell stays blank. There are three measured, neutral cells.
+    assert_eq!(figure.matches(r##"fill="#ffffff""##).count(), 3);
 }

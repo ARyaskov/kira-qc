@@ -949,18 +949,23 @@ fn svg_tile_heatmap(out: &mut String, metrics: &FinalMetrics, w: f64, h: f64) ->
     let mut tiles: Vec<u32> = metrics.per_tile.iter().map(|r| r.tile).collect();
     tiles.sort_unstable();
     tiles.dedup();
-    let mut groups: Vec<String> = Vec::new();
+    let tile_rows: rustc_hash::FxHashMap<_, _> = tiles
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, tile)| (tile, i))
+        .collect();
+    let mut group_columns = rustc_hash::FxHashMap::default();
+    let mut groups = Vec::new();
     for r in &metrics.per_tile {
-        let label = r.group.label();
-        if !groups.contains(&label) {
-            groups.push(label);
-        }
+        group_columns
+            .entry((r.group.start, r.group.end))
+            .or_insert_with(|| {
+                let index = groups.len();
+                groups.push(r.group.label());
+                index
+            });
     }
-    if tiles.is_empty() || groups.is_empty() {
-        close_plot(out)?;
-        return Ok(());
-    }
-
     let cell_w = f.plot_w / groups.len() as f64;
     let cell_h = f.plot_h / tiles.len() as f64;
     let max_abs = metrics
@@ -970,13 +975,8 @@ fn svg_tile_heatmap(out: &mut String, metrics: &FinalMetrics, w: f64, h: f64) ->
         .fold(1.0, f64::max);
 
     for r in &metrics.per_tile {
-        let Some(row) = tiles.iter().position(|&t| t == r.tile) else {
-            continue;
-        };
-        let label = r.group.label();
-        let Some(col) = groups.iter().position(|g| *g == label) else {
-            continue;
-        };
+        let row = tile_rows[&r.tile];
+        let col = group_columns[&(r.group.start, r.group.end)];
         let x = f.left + col as f64 * cell_w;
         let y = f.top + row as f64 * cell_h;
         let t = (r.mean_deviation / max_abs).clamp(-1.0, 1.0);
