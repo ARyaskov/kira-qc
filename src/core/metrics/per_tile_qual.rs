@@ -103,16 +103,28 @@ impl PerTileQual {
         }
     }
 
-    /// Deviation of each tile from the all-tile mean, collapsed into base groups.
+    /// Deviation of each covered tile from the mean at the same cycle.
     pub fn rows(&self, groups: &[BaseGroup]) -> (Vec<PerTileRow>, Status) {
-        let mut rows = Vec::new();
-        let mut status = Status::Pass;
+        self.rows_with_missing_policy(groups, false)
+    }
+
+    /// Optionally reproduce FastQC's zero fill for uncovered groups.
+    pub fn rows_with_missing_policy(
+        &self,
+        groups: &[BaseGroup],
+        zero_fill: bool,
+    ) -> (Vec<PerTileRow>, Status) {
         if !self.is_available() || groups.is_empty() {
-            return (rows, status);
+            return (Vec::new(), Status::Pass);
         }
 
         let mut tile_ids: Vec<u32> = self.tiles.keys().copied().collect();
         tile_ids.sort_unstable();
+        if !zero_fill {
+            return self.covered_rows(groups, &tile_ids);
+        }
+        let mut rows = Vec::new();
+        let mut status = Status::Pass;
         let mut group_means = vec![0.0; groups.len()];
         for tile in tile_ids {
             let acc = &self.tiles[&tile];
@@ -148,6 +160,58 @@ impl PerTileQual {
             }
         }
 
+        (rows, status)
+    }
+
+    fn covered_rows(&self, groups: &[BaseGroup], tile_ids: &[u32]) -> (Vec<PerTileRow>, Status) {
+        let width = tile_ids
+            .iter()
+            .map(|id| self.tiles[id].sum.len())
+            .max()
+            .unwrap_or(0);
+        let mut cycle_means = vec![(0.0, 0u32); width];
+        for id in tile_ids {
+            let acc = &self.tiles[id];
+            for ((total, tiles), (&sum, &count)) in
+                cycle_means.iter_mut().zip(acc.sum.iter().zip(&acc.count))
+            {
+                if count > 0 {
+                    *total += sum as f64 / count as f64;
+                    *tiles += 1;
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        let mut status = Status::Pass;
+        for &tile in tile_ids {
+            let acc = &self.tiles[&tile];
+            for &group in groups {
+                let mut sum = 0.0;
+                let mut covered = 0;
+                for cycle in group.range().take_while(|&cycle| cycle < acc.sum.len()) {
+                    let count = acc.count[cycle];
+                    let (total, tiles) = cycle_means[cycle];
+                    if count > 0 {
+                        sum += acc.sum[cycle] as f64 / count as f64 - total / tiles as f64;
+                        covered += 1;
+                    }
+                }
+                if covered == 0 {
+                    continue;
+                }
+                let mean_deviation = sum / covered as f64;
+                if mean_deviation.abs() > 10.0 {
+                    status = Status::Fail;
+                } else if mean_deviation.abs() > 5.0 {
+                    status.escalate(Status::Warn);
+                }
+                rows.push(PerTileRow {
+                    tile,
+                    group,
+                    mean_deviation,
+                });
+            }
+        }
         (rows, status)
     }
 }

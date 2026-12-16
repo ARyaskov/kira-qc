@@ -34,7 +34,7 @@ bounded buffering. A stdin stream is read through a buffered reader.
 
 The producer thread packs `seq||qual` pairs into 2 MiB chunks and parses the
 flowcell tile out of the read header when the header format carries one. Tile
-parsing stops after the first chunk if no read had one.
+parsing continues through the last record even when initial headers lack tiles.
 
 Short-read auto detection samples the input up to a chunk boundary, with limits
 of 100,000 reads or about 16 MiB of packed reads. Long-read auto mode uses

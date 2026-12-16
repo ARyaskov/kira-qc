@@ -305,10 +305,6 @@ fn run_producer(
     let mut phred_offset = fixed_offset.unwrap_or(33);
     let mut offset_decided = fixed_offset.is_some();
 
-    // Tile parsing stops as soon as the first chunk shows there are no tiles.
-    let mut parse_tiles = per_tile_enabled;
-    let mut tiles_seen = false;
-
     let mut read_index: u64 = 0;
     let mut current = PackedChunk::empty(0, phred_offset);
     let mut pending: Vec<PackedChunk> = Vec::new();
@@ -340,14 +336,8 @@ fn run_producer(
             detect.observe(qual);
         }
 
-        let tile = if parse_tiles {
-            match parse_tile(rec.header()) {
-                Some(t) => {
-                    tiles_seen = true;
-                    t
-                }
-                None => NO_TILE,
-            }
+        let tile = if per_tile_enabled {
+            parse_tile(rec.header()).unwrap_or(NO_TILE)
         } else {
             NO_TILE
         };
@@ -389,10 +379,6 @@ fn run_producer(
                 // Hold the chunk back until enough quality bytes have been seen
                 // to pick an encoding.
                 pending.push(chunk);
-            }
-
-            if parse_tiles && !tiles_seen {
-                parse_tiles = false;
             }
         }
     }
