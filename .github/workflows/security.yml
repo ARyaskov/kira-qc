@@ -1,0 +1,38 @@
+name: Rust dependency audit
+
+on:
+  schedule:
+    - cron: '24 4 * * 1'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      revision:
+        description: Commit whose lockfile will be audited
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.100.1"
+  CARGO_AUDIT_VERSION: "0.23.0"
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - name: Install cargo-audit
+        working-directory: ${{ runner.temp }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          cargo "+$RUST_VERSION" install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
+      - name: Check Cargo.lock against RustSec
+        working-directory: ${{ runner.temp }}
+        run: cargo audit --file "$GITHUB_WORKSPACE/Cargo.lock"
